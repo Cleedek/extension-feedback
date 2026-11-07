@@ -1,0 +1,14 @@
+{
+  "$schema": "https://www.unpkg.com/wrangler/config-schema.json",
+  "name": "extension-feedback",
+  "main": "src/index.js",
+  "compatibility_date": "2026-09-01",
+  "routes": [{ "pattern": "feedback.cleedek.com", "custom_domain": true }],
+  "vars": {
+    "FROM": "feedback@cleedek.com"
+    // TO (the receiving address) is set as a secret, so it stays out of this public-ready file.
+  },
+  "send_email": [{ "name": "EMAIL", "remote": true }],
+  // At most 5 messages a minute from one address.
+  "ratelimits": [{ "name": "LIMIT", "namespace_id": "1001", "simple": { "limit": 5, "period": 60 } }]
+}
