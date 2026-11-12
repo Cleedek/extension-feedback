@@ -1,2 +1,4 @@
 node_modules/
 .wrangler/
+.admin-password
+.DS_Store

@@ -1,0 +1,142 @@
+// "My language was missing" on the page after removing an extension (bye.js), and what happens next.
+// Each answer is kept (which language, plus an email only if they left one) so the dashboard shows which
+// languages people miss most. When Filip marks one released, everyone who left an email for it gets one
+// short email in the language they saw the page in, and their address is deleted.
+
+import { EXTENSIONS, clean } from './shared.js';
+import { versionNum } from './report.js';
+import { LANG } from './language-strings.js';
+
+// The chips: the most spoken languages (Ethnologue 2026, all speakers) that Subtitle Overlay doesn't have yet,
+// in that order, each named in itself. Left out: Hebrew (Filip's decision), Arabic and Chinese varieties
+// (Arabic and Chinese cover their subtitles) and Nigerian Pidgin (hardly any written subtitles).
+export const MISSING = [
+  ['bn', 'বাংলা'], ['ur', 'اردو'], ['ru', 'Русский'], ['mr', 'मराठी'], ['te', 'తెలుగు'],
+  ['sw', 'Kiswahili'], ['ha', 'Hausa'], ['pa', 'ਪੰਜਾਬੀ'], ['ta', 'தமிழ்'], ['fa', 'فارسی'],
+  ['am', 'አማርኛ'], ['jv', 'Basa Jawa'], ['gu', 'ગુજરાતી'], ['kn', 'ಕನ್ನಡ'], ['yo', 'Yorùbá'],
+];
+// Languages each extension already has, as the first part of a browser code. The page never preselects
+// these, nor Hebrew. Subtitle Overlay: lib/settings.js LANGUAGES (its interface has the same ones).
+export const HAVE = {
+  'subtitle-overlay': ['vi', 'cs', 'en', 'sk', 'de', 'fr', 'es', 'it', 'pt', 'pl', 'hu', 'uk', 'nl', 'sv', 'da', 'no', 'nb', 'nn',
+    'fi', 'el', 'tr', 'ro', 'hr', 'zh', 'ja', 'ko', 'th', 'id', 'ms', 'tl', 'fil', 'hi', 'ar', 'he', 'iw'],
+};
+// Where the email's "Install it again" leads.
+export const STORE = {
+  'subtitle-overlay': 'https://chromewebstore.google.com/detail/subtitle-overlay/kfiihdconjdcclppmdhopeejkbmkkalo',
+};
+export const OTHER = 'other';
+export const MAX_TYPED = 60;
+// Emails sent per click on the dashboard, to stay well under a Worker's limit on outgoing calls.
+// More waiting? The button says so and another click sends the next ones.
+const PER_CLICK = 40;
+const CODES = new Set(MISSING.map(([code]) => code));
+
+// A page language has this reason only when all its texts are translated.
+const KEYS = ['reason', 'which', 'other', 'otherPlaceholder', 'promiseTitle', 'promiseText', 'sentLang'];
+const MAIL_KEYS = ['subject', 'hello', 'body', 'cta', 'thanks', 'foot'];
+export const langDone = (code) => !!LANG[code] && KEYS.every((k) => LANG[code][k]) && MAIL_KEYS.every((k) => LANG[code].mail?.[k]);
+
+// What was picked on the page: a chip, or "Another language" with what they typed. Null when nothing usable.
+export function pickedLanguage(data) {
+  if (CODES.has(data?.language)) return { key: data.language, typed: '' };
+  if (data?.language !== OTHER) return null;
+  const typed = clean(data?.languageOther, MAX_TYPED).replace(/\s+/g, ' ');
+  return typed ? { key: `${OTHER}:${typed.toLowerCase()}`, typed } : null;
+}
+
+// The language's name in English, for Filip's email and the dashboard.
+export function englishName(key, typed) {
+  if (key.startsWith(`${OTHER}:`)) return `"${typed || key.slice(OTHER.length + 1)}" (typed)`;
+  return `${nameIn('en', key)} (${key})`;
+}
+
+// The language's name in another language ("perština" in Czech), or the code if the runtime can't say.
+function nameIn(locale, code) {
+  try { return new Intl.DisplayNames([locale, 'en'], { type: 'language' }).of(code) || code; }
+  catch { return code; }
+}
+
+export async function saveLanguage(env, { ext, picked, pageLang, email, version }, now = Date.now()) {
+  await env.DB.prepare(
+    `INSERT INTO language_requests (created_at, ext, lang_key, typed, page_lang, email, version) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`,
+  ).bind(now, ext, picked.key, picked.typed || null, pageLang || null, email || null, version || null).run();
+}
+
+// For the dashboard: per language, how many asked, how many wait for the email, how many got it.
+export async function languageData(env, ext) {
+  const [rows, released] = await env.DB.batch([
+    env.DB.prepare(
+      `SELECT lang_key, COUNT(*) AS total, SUM(email IS NOT NULL) AS waiting, SUM(notified_at IS NOT NULL) AS notified,
+         MAX(created_at) AS last_at, MAX(typed) AS typed
+       FROM language_requests WHERE ext = ? GROUP BY lang_key ORDER BY waiting DESC, total DESC, last_at DESC LIMIT 200`,
+    ).bind(ext),
+    env.DB.prepare(`SELECT lang_key, version, released_at FROM languages WHERE ext = ?`).bind(ext),
+  ]);
+  const native = Object.fromEntries(MISSING);
+  const rel = Object.fromEntries(released.results.map((r) => [r.lang_key, r]));
+  return rows.results.map((r) => ({
+    key: r.lang_key, name: englishName(r.lang_key, r.typed), native: native[r.lang_key] || '',
+    total: r.total, waiting: r.waiting || 0, notified: r.notified || 0, lastAt: r.last_at,
+    released: rel[r.lang_key] ? { version: rel[r.lang_key].version, at: rel[r.lang_key].released_at } : null,
+  }));
+}
+
+// The one email, in the language the page was shown in (English if that one isn't translated).
+export function languageMail({ ext, key, typed, pageLang, version }) {
+  const code = langDone(pageLang) ? pageLang : 'en';
+  const m = LANG[code].mail;
+  const language = key.startsWith(`${OTHER}:`) ? (typed || key.slice(OTHER.length + 1)) : nameIn(code, key);
+  const fill = (text) => text.replace('{name}', EXTENSIONS[ext]).replace('{language}', language).replace('{version}', version);
+  const store = STORE[ext];
+  return {
+    subject: fill(m.subject),
+    text: [m.hello, '', fill(m.body), '', ...(store ? [`${m.cta}: ${store}`, ''] : []), m.thanks, 'Filip', '', '---', m.foot].join('\n'),
+  };
+}
+
+// "Released, notify" on the dashboard: remembers the version and sends the waiting emails, at most
+// PER_CLICK at a time. An address that fails stays, so the next click tries it again.
+export async function releaseLanguage(env, body, now = Date.now()) {
+  const ext = EXTENSIONS[body?.ext] ? body.ext : '';
+  const key = clean(body?.key, MAX_TYPED + OTHER.length + 1);
+  const version = clean(body?.version, 20);
+  if (!ext || !key || !versionNum(version)) return { error: 'fields' };
+  const known = await env.DB.prepare(`SELECT 1 FROM language_requests WHERE ext = ? AND lang_key = ? LIMIT 1`).bind(ext, key).first();
+  if (!known) return { error: 'unknown' };
+
+  await env.DB.prepare(
+    `INSERT INTO languages (ext, lang_key, version, released_at) VALUES (?1, ?2, ?3, ?4)
+     ON CONFLICT (ext, lang_key) DO UPDATE SET version = ?3, released_at = ?4`,
+  ).bind(ext, key, version, now).run();
+
+  const { results } = await env.DB.prepare(
+    `SELECT id, email, typed, page_lang FROM language_requests WHERE ext = ? AND lang_key = ? AND email IS NOT NULL ORDER BY created_at LIMIT ?`,
+  ).bind(ext, key, PER_CLICK).all();
+  const done = new Set();
+  let sent = 0, failed = 0, lastError = '';
+  for (const row of results) {
+    const address = row.email.toLowerCase();
+    if (!done.has(address)) {
+      // Not the address, only the error: the address must never end up in the logs.
+      try {
+        const mail = languageMail({ ext, key, typed: row.typed, pageLang: row.page_lang, version });
+        await env.EMAIL.send({ to: row.email, from: env.FROM, subject: mail.subject, text: mail.text });
+        sent++;
+      } catch (error) {
+        console.error('language mail failed', error?.message);
+        // The code only (like E_SENDER_NOT_VERIFIED), so the dashboard can say what to fix.
+        lastError = String(error?.code || error?.message || 'unknown').slice(0, 80);
+        failed++;
+        continue;
+      }
+      done.add(address);
+    }
+    // Sent now, or the same address asked twice and got it a moment ago: forget the address.
+    await env.DB.prepare(`UPDATE language_requests SET email = NULL, notified_at = ? WHERE id = ?`).bind(now, row.id).run();
+  }
+  const left = await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM language_requests WHERE ext = ? AND lang_key = ? AND email IS NOT NULL`,
+  ).bind(ext, key).first();
+  return { ok: true, sent, failed, left: left?.n || 0, ...(failed ? { lastError } : {}) };
+}

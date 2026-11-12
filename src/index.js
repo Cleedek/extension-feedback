@@ -1,9 +1,12 @@
 // Takes a message from the feedback form in the extensions and emails it to the owner.
 // The receiving address lives in the Worker's settings, so it is never in the public extension code.
-// Message text is not stored or logged here.
+// Message text from the form is not stored or logged here. Problem reports
+// (/report, only a site's name and a few checks) are saved for the dashboard at /admin.
 
 import { EXTENSIONS, EMAIL, clean } from './shared.js';
 import { byePage, byeAnswer } from './bye.js';
+import { saveReport, weekly } from './report.js';
+import { admin } from './admin.js';
 
 const TYPES = { problem: 'problem', idea: 'idea', other: 'message' };
 const MAX_MESSAGE = 5000;
@@ -19,8 +22,10 @@ function reply(status, body, origin) {
 
 export default {
   async fetch(request, env) {
+    const path = new URL(request.url).pathname;
+    if (path === '/admin' || path.startsWith('/admin/')) return admin(request, env);
     // The page Chrome opens after an extension is removed, and the answer sent from it.
-    if (new URL(request.url).pathname === '/bye') {
+    if (path === '/bye') {
       if (request.method === 'GET' || request.method === 'HEAD') return byePage(request);
       if (request.method === 'POST') return byeAnswer(request, env);
       return new Response(null, { status: 405 });
@@ -52,6 +57,11 @@ export default {
     let data;
     try { data = await request.json(); }
     catch { return reply(400, { error: 'json' }, origin); }
+
+    if (path === '/report') {
+      const res = await saveReport(data, env);
+      return reply(res.error ? 400 : 200, res, origin);
+    }
 
     const extension = EXTENSIONS[data?.ext];
     const type = TYPES[data?.type];
@@ -86,5 +96,10 @@ export default {
       return reply(502, { error: 'send' }, origin);
     }
     return reply(200, { ok: true }, origin);
+  },
+
+  // Every Monday morning (wrangler.jsonc "triggers"): the week's summary, if there was enough.
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(weekly(env));
   },
 };

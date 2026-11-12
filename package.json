@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test test/index.test.mjs",
+    "test": "node --test test/index.test.mjs test/report.test.mjs test/language.test.mjs",
     "dev": "node dev.mjs"
   }
 }

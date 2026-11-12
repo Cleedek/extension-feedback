@@ -3,9 +3,14 @@
 // Mail is printed here instead of being sent. FAIL=1 makes every send fail, to see the error screen.
 import http from 'node:http';
 import worker from './src/index.js';
+import { localD1 } from './test/d1.mjs';
+import { seed } from './test/seed.mjs';
 
 const PORT = Number(process.env.PORT) || 8790;
+// The dashboard: http://localhost:8790/admin, password "dev". SEED=1 fills it with made-up reports.
 const env = {
+  DB: localD1(),
+  ADMIN_PASSWORD: 'dev',
   TO: 'owner@example.com',
   FROM: 'feedback@cleedek.com',
   LIMIT: { limit: async () => ({ success: true }) },
@@ -16,6 +21,8 @@ const env = {
     },
   },
 };
+
+if (process.env.SEED) await seed(env);
 
 http.createServer(async (req, res) => {
   const chunks = [];

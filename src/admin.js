@@ -1,0 +1,407 @@
+// The dashboard at /admin: problem reports per site, by week, and a way to mark
+// a site fixed in a version (reports from older versions stop counting then).
+// Behind a password (env.ADMIN_PASSWORD), asked by the browser itself.
+
+import { EXTENSIONS, clean } from './shared.js';
+import { PROBLEMS, versionNum } from './report.js';
+import { languageData, releaseLanguage } from './language.js';
+
+const WEEK = 7 * 24 * 3600 * 1000;
+const WEEKS = 12;
+
+async function same(a, b) {
+  const enc = new TextEncoder();
+  const [x, y] = await Promise.all([a, b].map((s) => crypto.subtle.digest('SHA-256', enc.encode(s))));
+  return crypto.subtle.timingSafeEqual ? crypto.subtle.timingSafeEqual(x, y)
+    : new Uint8Array(x).every((v, i) => v === new Uint8Array(y)[i]);
+}
+
+async function allowed(request, env) {
+  if (!env.ADMIN_PASSWORD) return false;
+  const m = /^Basic\s+(.+)$/i.exec(request.headers.get('Authorization') || '');
+  if (!m) return false;
+  let pass = '';
+  try { pass = atob(m[1]).split(':').slice(1).join(':'); } catch { return false; }
+  return same(pass, env.ADMIN_PASSWORD);
+}
+
+const json = (body, status = 200) => new Response(JSON.stringify(body), {
+  status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+});
+
+export async function admin(request, env) {
+  if (!(await allowed(request, env))) {
+    return new Response('Password needed', { status: 401, headers: { 'WWW-Authenticate': 'Basic realm="Problem reports", charset="UTF-8"' } });
+  }
+  const url = new URL(request.url);
+  if (url.pathname === '/admin' || url.pathname === '/admin/') {
+    return new Response(PAGE, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY' } });
+  }
+  if (url.pathname === '/admin/api/data' && request.method === 'GET') return json(await data(env, url.searchParams.get('ext')));
+  if (url.pathname === '/admin/api/site' && request.method === 'POST') {
+    // Same-site check: the page sends this header, a form on another site cannot.
+    if (request.headers.get('X-Admin') !== '1') return json({ error: 'header' }, 403);
+    let body;
+    try { body = await request.json(); } catch { return json({ error: 'json' }, 400); }
+    return json(await setSite(env, body));
+  }
+  // "Released, notify" for a missing language: sends the waiting emails (language.js).
+  if (url.pathname === '/admin/api/language' && request.method === 'POST') {
+    if (request.headers.get('X-Admin') !== '1') return json({ error: 'header' }, 403);
+    let body;
+    try { body = await request.json(); } catch { return json({ error: 'json' }, 400); }
+    return json(await releaseLanguage(env, body));
+  }
+  return new Response('Not found', { status: 404 });
+}
+
+export async function data(env, extParam, now = Date.now()) {
+  const ext = EXTENSIONS[extParam] ? extParam : 'subtitle-overlay';
+  const start = now - WEEKS * WEEK;
+  const [sites, weekly, recent, decided, latest] = await env.DB.batch([
+    env.DB.prepare(
+      `SELECT r.site, COUNT(*) AS total,
+         SUM(r.created_at >= ?2) AS d7, SUM(r.created_at >= ?3) AS d30,
+         SUM(s.fixed_num IS NOT NULL AND r.version_num >= s.fixed_num) AS after_fix,
+         SUM(r.site_subs = 0) AS no_site_subs, SUM(r.video = 0) AS no_video,
+         MAX(r.created_at) AS last_at, MIN(r.created_at) AS first_at
+       FROM reports r LEFT JOIN sites s ON s.ext = r.ext AND s.site = r.site
+       WHERE r.ext = ?1 GROUP BY r.site ORDER BY d7 DESC, total DESC LIMIT 300`,
+    ).bind(ext, now - WEEK, now - 30 * 24 * 3600 * 1000),
+    env.DB.prepare(
+      `SELECT site, problem, CAST((created_at - ?2) / ?3 AS INTEGER) AS w, COUNT(*) AS n
+       FROM reports WHERE ext = ?1 AND created_at >= ?2 GROUP BY site, problem, w`,
+    ).bind(ext, start, WEEK),
+    env.DB.prepare(
+      `SELECT created_at, site, problem, video, site_subs, version, browser, os, ui_lang, translate_to, note
+       FROM reports WHERE ext = ? ORDER BY created_at DESC LIMIT 100`,
+    ).bind(ext),
+    env.DB.prepare(`SELECT site, status, fixed_version, fixed_at, note FROM sites WHERE ext = ?`).bind(ext),
+    env.DB.prepare(`SELECT version FROM reports WHERE ext = ? AND version_num IS NOT NULL ORDER BY version_num DESC LIMIT 1`).bind(ext),
+  ]);
+  const languages = await languageData(env, ext);
+  return {
+    ext, extensions: EXTENSIONS, problems: PROBLEMS, now, languages, weeks: WEEKS, start, week: WEEK,
+    sites: sites.results, weekly: weekly.results, recent: recent.results, decided: decided.results,
+    latestVersion: latest.results[0]?.version || '',
+  };
+}
+
+export async function setSite(env, body, now = Date.now()) {
+  const ext = EXTENSIONS[body?.ext] ? body.ext : '';
+  const site = clean(body?.site, 253);
+  const status = ['open', 'fixed', 'ignored'].includes(body?.status) ? body.status : '';
+  const fixedVersion = clean(body?.fixedVersion, 20);
+  const num = status === 'fixed' ? versionNum(fixedVersion) : null;
+  if (!ext || !site || !status || (status === 'fixed' && !num)) return { error: 'fields' };
+  await env.DB.prepare(
+    `INSERT INTO sites (ext, site, status, fixed_version, fixed_num, fixed_at, note) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+     ON CONFLICT (ext, site) DO UPDATE SET status = ?3, fixed_version = ?4, fixed_num = ?5, fixed_at = ?6, note = ?7,
+       alerted_at = CASE WHEN ?3 = 'fixed' THEN NULL ELSE alerted_at END`,
+  ).bind(ext, site, status, num ? fixedVersion : null, num, num ? now : null, clean(body?.note, 500) || null).run();
+  return { ok: true };
+}
+
+// ---------- the page ----------
+
+const PAGE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Problem reports</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: oklch(0.17 0.008 290); --panel: oklch(0.215 0.010 290); --panel-2: oklch(0.25 0.012 290);
+  --line: oklch(0.30 0.012 290); --text: oklch(0.95 0.006 290); --muted: oklch(0.72 0.014 290);
+  --accent: oklch(0.62 0.20 293); --accent-tint: oklch(0.33 0.09 293); --accent-text: oklch(0.88 0.06 293);
+  --good: oklch(0.84 0.13 150); --warn: oklch(0.84 0.14 80); --bad: oklch(0.74 0.16 22);
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: light) { :root {
+  color-scheme: light;
+  --bg: oklch(0.985 0.003 290); --panel: oklch(0.965 0.005 290); --panel-2: oklch(0.935 0.008 290);
+  --line: oklch(0.90 0.008 290); --text: oklch(0.24 0.014 290); --muted: oklch(0.46 0.016 290);
+  --accent: oklch(0.52 0.22 293); --accent-tint: oklch(0.93 0.04 293); --accent-text: oklch(0.42 0.17 293);
+  --good: oklch(0.52 0.14 150); --warn: oklch(0.56 0.15 70); --bad: oklch(0.55 0.20 25);
+} }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.wrap { max-width: 1180px; margin: 0 auto; padding: 28px max(16px, env(safe-area-inset-left)) 64px; display: grid; gap: 22px; }
+header { display: flex; justify-content: space-between; align-items: end; gap: 16px; flex-wrap: wrap; }
+h1 { margin: 0; font-size: 26px; letter-spacing: -0.01em; }
+h2 { margin: 0; font-size: 15px; }
+.muted { color: var(--muted); }
+select, input, button, textarea { font: inherit; color: inherit; }
+select, input, textarea { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; }
+button { background: var(--panel-2); border: 0; border-radius: 8px; padding: 6px 11px; cursor: pointer; }
+button:hover { filter: brightness(1.12); }
+button.primary { background: var(--accent); color: #fff; }
+button:focus-visible, select:focus-visible, input:focus-visible, tr:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.tile { background: var(--panel); border-radius: 12px; padding: 14px 16px; display: grid; gap: 2px; }
+.tile b { font-size: 26px; font-variant-numeric: tabular-nums; }
+.tile span { color: var(--muted); font-size: 12.5px; }
+.card { background: var(--panel); border-radius: 14px; padding: 16px; display: grid; gap: 12px; min-width: 0; }
+.chart { width: 100%; height: 170px; display: block; }
+.chart text { fill: var(--muted); font: 11px var(--mono); }
+.tbl { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; min-width: 760px; }
+th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+th { font-size: 11.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-weight: 600; }
+td.num { font-variant-numeric: tabular-nums; text-align: right; }
+th.num { text-align: right; }
+tbody tr { cursor: pointer; }
+tbody tr:hover, tbody tr.sel { background: var(--panel-2); }
+.site { font-weight: 600; }
+.chip { display: inline-block; font-size: 11.5px; font-weight: 600; border-radius: 99px; padding: 2px 8px; white-space: nowrap; }
+.chip.open { background: var(--accent-tint); color: var(--accent-text); }
+.chip.fixed { color: var(--good); border: 1px solid currentColor; }
+.chip.ignored { color: var(--muted); border: 1px solid var(--line); }
+.chip.again { color: var(--bad); border: 1px solid currentColor; }
+.chip.new { color: var(--warn); border: 1px solid currentColor; }
+.spark { display: block; }
+.detail { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+@media (max-width: 820px) { .detail { grid-template-columns: 1fr; } }
+.form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.form input[name=version] { width: 90px; }
+.form input[name=note] { flex: 1 1 200px; }
+.list { display: grid; gap: 8px; max-height: 420px; overflow: auto; }
+.rep { background: var(--panel-2); border-radius: 10px; padding: 9px 11px; display: grid; gap: 4px; font-size: 13px; }
+.rep .meta { color: var(--muted); font: 11.5px/1.4 var(--mono); }
+.rep q { quotes: none; white-space: pre-wrap; }
+.bars { display: grid; gap: 6px; }
+.bar { display: grid; grid-template-columns: 170px 1fr 34px; gap: 8px; align-items: center; font-size: 13px; }
+.bar i { display: block; height: 8px; border-radius: 99px; background: var(--accent); }
+.bar b { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+.empty { padding: 30px; text-align: center; color: var(--muted); }
+.legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
+.lang-native { color: var(--muted); margin-left: 8px; display: inline-block; }
+.lang-form { display: flex; gap: 6px; justify-content: flex-end; align-items: center; flex-wrap: wrap; }
+.lang-form input { width: 84px; padding: 4px 8px; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div><h1>Problem reports</h1><p class="muted" id="sub">Loading…</p></div>
+    <label>Extension <select id="ext"></select></label>
+  </header>
+  <div class="tiles" id="tiles"></div>
+  <div class="card">
+    <h2>Reports per week</h2>
+    <div class="legend" id="legend"></div>
+    <svg class="chart" id="chart" role="img" aria-label="Reports per week"></svg>
+  </div>
+  <div class="card" id="detailCard" hidden></div>
+  <div class="card">
+    <h2>Sites</h2>
+    <p class="muted" style="margin:0">After you mark a site fixed in a version, only reports from that version or newer count in "Now" and in the emails. Click a row for details.</p>
+    <div class="tbl"><table>
+      <thead><tr><th>Site</th><th>Status</th><th>Last 12 weeks</th><th class="num">7 days</th><th class="num">30 days</th><th class="num">All</th><th class="num">Now</th><th class="num">No site subs</th><th>Last</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table></div>
+  </div>
+  <div class="card">
+    <h2>Missing languages</h2>
+    <p class="muted" style="margin:0">From "My language was missing" on the page after removing the extension. When a language is out, write the version and press Released: everyone waiting gets one email in the language they saw the page in, and their address is deleted.</p>
+    <div class="tbl"><table>
+      <thead><tr><th>Language</th><th class="num">Asked</th><th class="num">Waiting for email</th><th class="num">Emailed</th><th>Status</th><th>Last asked</th><th></th></tr></thead>
+      <tbody id="langRows"></tbody>
+    </table></div>
+    <p class="muted" id="langMsg" style="margin:0" aria-live="polite"></p>
+  </div>
+  <div class="card">
+    <h2>Latest reports</h2>
+    <div class="list" id="recent"></div>
+  </div>
+</div>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const COLORS = { no_subs: 'var(--accent)', bad_translation: 'var(--warn)', timing: 'var(--good)', other: 'var(--muted)' };
+let D = null, selected = decodeURIComponent(location.hash.slice(1));
+const ago = (ms) => { const d = Math.floor((D.now - ms) / 864e5); return d < 1 ? 'today' : d === 1 ? 'yesterday' : d + ' days ago'; };
+const dateOf = (ms) => new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+
+async function load() {
+  const ext = $('ext').value || 'subtitle-overlay';
+  const res = await fetch(location.origin + '/admin/api/data?ext=' + encodeURIComponent(ext), { cache: 'no-store' });
+  D = await res.json();
+  if (!$('ext').options.length) {
+    $('ext').innerHTML = Object.entries(D.extensions).map(([k, v]) => '<option value="' + k + '">' + esc(v) + '</option>').join('');
+    $('ext').value = D.ext;
+  }
+  render();
+}
+$('ext').addEventListener('change', () => { selected = ''; load(); });
+
+function decision(site) { return D.decided.find((d) => d.site === site) || { status: 'open' }; }
+function weeksOf(site) {
+  const w = Array(D.weeks).fill(0);
+  for (const r of D.weekly) if (!site || r.site === site) if (r.w >= 0 && r.w < D.weeks) w[r.w] += r.n;
+  return w;
+}
+
+function render() {
+  const total7 = D.sites.reduce((n, s) => n + s.d7, 0);
+  const newSites = D.sites.filter((s) => s.first_at >= D.now - 7 * 864e5).length;
+  const again = D.sites.filter((s) => decision(s.site).status === 'fixed' && s.after_fix > 0).length;
+  $('sub').textContent = D.sites.length + ' sites, newest version seen ' + (D.latestVersion || 'none yet');
+  $('tiles').innerHTML = [
+    [total7, 'reports in the last 7 days'],
+    [D.sites.filter((s) => s.d7 > 0).length, 'sites with reports this week'],
+    [newSites, 'new sites this week'],
+    [again, 'fixed sites reported again'],
+  ].map(([n, l]) => '<div class="tile"><b>' + n + '</b><span>' + l + '</span></div>').join('');
+  $('legend').innerHTML = Object.entries(D.problems).map(([k, v]) => '<span><i style="background:' + COLORS[k] + '"></i>' + esc(v) + '</span>').join('');
+  drawChart($('chart'), selected || null);
+  renderRows();
+  renderDetail();
+  renderRecent();
+  renderLanguages();
+}
+
+function renderLanguages() {
+  const rows = D.languages || [];
+  if (!rows.length) { $('langRows').innerHTML = '<tr><td colspan="7" class="empty">Nobody has asked for a language yet.</td></tr>'; return; }
+  $('langRows').innerHTML = rows.map((l, i) => {
+    const st = l.released ? '<span class="chip fixed">Released in ' + esc(l.released.version) + '</span>' : '<span class="chip open">Asked</span>';
+    const btn = l.waiting ? 'Released, email ' + l.waiting : (l.released ? 'Change version' : 'Released');
+    return '<tr data-i="' + i + '" style="cursor:default"><td><span class="site">' + esc(l.name) + '</span>' + (l.native ? '<span class="lang-native" dir="auto">' + esc(l.native) + '</span>' : '') + '</td>'
+      + '<td class="num">' + l.total + '</td><td class="num">' + l.waiting + '</td><td class="num">' + l.notified + '</td><td>' + st + '</td><td>' + ago(l.lastAt) + '</td>'
+      + '<td><form class="lang-form"><input name="version" aria-label="Version" placeholder="1.0.21" value="' + esc((l.released && l.released.version) || D.latestVersion) + '">'
+      + '<button class="' + (l.waiting ? 'primary' : '') + '">' + btn + '</button></form></td></tr>';
+  }).join('');
+  for (const f of $('langRows').querySelectorAll('form')) {
+    f.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const l = rows[+f.closest('tr').dataset.i];
+      const version = f.version.value.trim();
+      if (l.waiting && !confirm('Send the email to ' + l.waiting + ' ' + (l.waiting === 1 ? 'person' : 'people') + ' that ' + l.name + ' is in version ' + version + '? It goes out right away and cannot be undone.')) return;
+      f.querySelector('button').disabled = true;
+      const res = await fetch(location.origin + '/admin/api/language', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Admin': '1' },
+        body: JSON.stringify({ ext: D.ext, key: l.key, version }) });
+      const r = await res.json();
+      if (r.error) { $('langMsg').textContent = r.error === 'fields' ? 'Write the version like 1.0.21.' : 'Could not save.'; f.querySelector('button').disabled = false; return; }
+      $('langMsg').textContent = l.name + ': marked released in ' + version + '. Emails sent: ' + r.sent + (r.failed ? ', failed: ' + r.failed + ' (' + (/SENDER_NOT_VERIFIED|not verified|destination/i.test(r.lastError || '') ? 'Cloudflare does not allow sending to these addresses yet: onboard cleedek.com in Email Service, Email Sending' : (r.lastError || 'unknown error')) + '; the addresses are kept, press again later)' : '') + (r.left ? '. Still waiting: ' + r.left + ', press again to send the next ones.' : '.');
+      load();
+    });
+  }
+}
+
+function drawChart(svg, site) {
+  const W = svg.clientWidth || 800, H = 170, padL = 30, padB = 22, padT = 10;
+  const stacks = Array.from({ length: D.weeks }, () => ({}));
+  for (const r of D.weekly) if ((!site || r.site === site) && r.w >= 0 && r.w < D.weeks) stacks[r.w][r.problem] = (stacks[r.w][r.problem] || 0) + r.n;
+  const totals = stacks.map((s) => Object.values(s).reduce((a, b) => a + b, 0));
+  const max = Math.max(4, ...totals);
+  const step = Math.ceil(max / 4);
+  const top = step * 4;
+  const y = (v) => H - padB - (v / top) * (H - padB - padT);
+  const bw = (W - padL) / D.weeks;
+  let out = '';
+  for (let v = 0; v <= top; v += step) out += '<line x1="' + padL + '" x2="' + W + '" y1="' + y(v) + '" y2="' + y(v) + '" stroke="var(--line)" stroke-width="1"/><text x="' + (padL - 6) + '" y="' + (y(v) + 4) + '" text-anchor="end">' + v + '</text>';
+  stacks.forEach((s, i) => {
+    let base = 0;
+    const x = padL + i * bw + bw * 0.18, w = bw * 0.64;
+    for (const k of Object.keys(D.problems)) {
+      const n = s[k] || 0;
+      if (!n) continue;
+      out += '<rect x="' + x + '" y="' + y(base + n) + '" width="' + w + '" height="' + (y(base) - y(base + n)) + '" rx="2" fill="' + COLORS[k] + '"><title>' + n + ' ' + esc(D.problems[k]) + '</title></rect>';
+      base += n;
+    }
+    if (i % 2 === (D.weeks - 1) % 2) out += '<text x="' + (x + w / 2) + '" y="' + (H - 6) + '" text-anchor="middle">' + dateOf(D.start + i * D.week) + '</text>';
+  });
+  // The fix, as a line in the week it was marked.
+  const dec = site && decision(site);
+  if (dec && dec.status === 'fixed' && dec.fixed_at >= D.start) {
+    const fx = padL + ((dec.fixed_at - D.start) / D.week) * bw;
+    out += '<line x1="' + fx + '" x2="' + fx + '" y1="' + padT + '" y2="' + (H - padB) + '" stroke="var(--good)" stroke-width="2" stroke-dasharray="4 3"/><text x="' + (fx + 5) + '" y="' + (padT + 10) + '" style="fill:var(--good)">fixed ' + esc(dec.fixed_version) + '</text>';
+  }
+  svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+  svg.innerHTML = out;
+}
+
+function spark(site) {
+  const w = weeksOf(site), max = Math.max(1, ...w);
+  return '<svg class="spark" width="96" height="22" viewBox="0 0 96 22" aria-hidden="true">' + w.map((n, i) => {
+    const h = n ? Math.max(2, (n / max) * 20) : 1;
+    return '<rect x="' + (i * 8) + '" y="' + (21 - h) + '" width="6" height="' + h + '" rx="1" fill="' + (n ? 'var(--accent)' : 'var(--line)') + '"/>';
+  }).join('') + '</svg>';
+}
+
+function status(s) {
+  const d = decision(s.site);
+  if (d.status === 'fixed' && s.after_fix > 0) return '<span class="chip again">Reported after fix ' + esc(d.fixed_version) + '</span>';
+  if (d.status === 'fixed') return '<span class="chip fixed">Fixed in ' + esc(d.fixed_version) + '</span>';
+  if (d.status === 'ignored') return '<span class="chip ignored">Ignored</span>';
+  if (s.first_at >= D.now - 7 * 864e5) return '<span class="chip new">New site</span>';
+  return '<span class="chip open">Open</span>';
+}
+
+function renderRows() {
+  if (!D.sites.length) { $('rows').innerHTML = '<tr><td colspan="9" class="empty">No reports yet. They show up here as soon as someone sends one from the extension.</td></tr>'; return; }
+  $('rows').innerHTML = D.sites.map((s) => {
+    const d = decision(s.site);
+    const now = d.status === 'fixed' ? s.after_fix : s.total;
+    return '<tr tabindex="0" data-site="' + esc(s.site) + '"' + (s.site === selected ? ' class="sel"' : '') + '><td class="site">' + esc(s.site) + '</td><td>' + status(s) + '</td><td>' + spark(s.site) + '</td><td class="num">' + s.d7 + '</td><td class="num">' + s.d30 + '</td><td class="num">' + s.total + '</td><td class="num"><b>' + now + '</b></td><td class="num">' + (s.no_site_subs || 0) + '</td><td class="muted">' + ago(s.last_at) + '</td></tr>';
+  }).join('');
+  for (const tr of $('rows').querySelectorAll('tr[data-site]')) {
+    const pick = () => { selected = tr.dataset.site === selected ? '' : tr.dataset.site; history.replaceState(null, '', selected ? '#' + encodeURIComponent(selected) : location.pathname); render(); if (selected) $('detailCard').scrollIntoView({ behavior: 'smooth', block: 'nearest' }); };
+    tr.addEventListener('click', pick);
+    tr.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
+  }
+}
+
+function renderDetail() {
+  const card = $('detailCard');
+  const s = D.sites.find((x) => x.site === selected);
+  if (!s) { card.hidden = true; return; }
+  card.hidden = false;
+  const d = decision(s.site);
+  const reps = D.recent.filter((r) => r.site === s.site);
+  const byProblem = {};
+  for (const r of D.weekly) if (r.site === s.site) byProblem[r.problem] = (byProblem[r.problem] || 0) + r.n;
+  const maxP = Math.max(1, ...Object.values(byProblem));
+  card.innerHTML = '<div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:center"><h2>' + esc(s.site) + ' ' + status(s) + '</h2><button id="closeDetail">Close</button></div>'
+    + '<div class="detail"><div style="display:grid;gap:12px;min-width:0">'
+    + '<div class="bars">' + Object.entries(D.problems).map(([k, v]) => '<div class="bar"><span>' + esc(v) + '</span><i style="width:' + ((byProblem[k] || 0) / maxP * 100) + '%;background:' + COLORS[k] + '"></i><b>' + (byProblem[k] || 0) + '</b></div>').join('') + '</div>'
+    + '<p class="muted" style="margin:0">' + s.total + ' reports in all. The extension saw no video in ' + (s.no_video || 0) + ', and no subtitles came from the site in ' + (s.no_site_subs || 0) + '.</p>'
+    + '<form class="form" id="siteForm"><label>Fixed in <input name="version" placeholder="1.0.20" value="' + esc(d.fixed_version || D.latestVersion) + '"></label>'
+    + '<input name="note" placeholder="Note for yourself (optional)" value="' + esc(d.note || '') + '">'
+    + '<button class="primary" name="act" value="fixed">Mark fixed</button><button name="act" value="ignored">Ignore</button>' + (d.status !== 'open' ? '<button name="act" value="open">Reopen</button>' : '') + '</form>'
+    + '<p class="muted" id="formMsg" style="margin:0"></p></div>'
+    + '<div class="list">' + (reps.length ? reps.map((r) => repHtml(r, false)).join('') : '<p class="muted">No recent reports with details.</p>') + '</div></div>';
+  $('closeDetail').addEventListener('click', () => { selected = ''; history.replaceState(null, '', location.pathname); render(); });
+  $('siteForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target, act = e.submitter && e.submitter.value;
+    const res = await fetch(location.origin + '/admin/api/site', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Admin': '1' },
+      body: JSON.stringify({ ext: D.ext, site: s.site, status: act, fixedVersion: f.version.value.trim(), note: f.note.value.trim() }) });
+    const r = await res.json();
+    if (r.error) { $('formMsg').textContent = act === 'fixed' ? 'Write the version like 1.0.20.' : 'Could not save.'; return; }
+    load();
+  });
+}
+
+function repHtml(r, showSite) {
+  const checks = [r.video === 1 ? 'video seen' : r.video === 0 ? 'no video' : '', r.site_subs === 1 ? 'site subtitles came' : r.site_subs === 0 ? 'no site subtitles' : ''].filter(Boolean).join(', ');
+  return '<div class="rep"><div><b>' + esc(D.problems[r.problem] || r.problem) + '</b>' + (showSite ? ' on <b>' + esc(r.site) + '</b>' : '') + '</div>'
+    + (r.note ? '<q>' + esc(r.note) + '</q>' : '')
+    + '<div class="meta">' + [dateOf(r.created_at), checks, r.version && 'v' + r.version, r.browser, r.os, r.ui_lang && 'UI ' + r.ui_lang, r.translate_to && 'to ' + r.translate_to].filter(Boolean).map(esc).join(' · ') + '</div></div>';
+}
+
+function renderRecent() {
+  $('recent').innerHTML = D.recent.length ? D.recent.slice(0, 40).map((r) => repHtml(r, true)).join('') : '<p class="muted">Nothing yet.</p>';
+}
+
+window.addEventListener('resize', () => D && drawChart($('chart'), selected || null));
+load();
+</script>
+</body>
+</html>`;

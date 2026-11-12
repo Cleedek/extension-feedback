@@ -9,6 +9,11 @@
     // TO (the receiving address) is set as a secret, so it stays out of this public-ready file.
   },
   "send_email": [{ "name": "EMAIL", "remote": true }],
+  // Problem reports (only a site's name and a few checks) for the dashboard at /admin.
+  // ADMIN_PASSWORD, the dashboard's password, is a secret as well.
+  "d1_databases": [{ "binding": "DB", "database_name": "extension-feedback", "database_id": "e73e604c-cacd-4ac7-8523-670bc8e1696c", "migrations_dir": "migrations" }],
+  // The Monday summary: 07:00 UTC is 8:00 in Prague in winter.
+  "triggers": { "crons": ["0 7 * * 1"] },
   // At most 5 messages a minute from one address.
   "ratelimits": [{ "name": "LIMIT", "namespace_id": "1001", "simple": { "limit": 5, "period": 60 } }]
 }

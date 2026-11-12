@@ -1,10 +1,14 @@
 // The page Chrome opens after someone removes one of the extensions (chrome.runtime.setUninstallURL),
 // and the short answer it sends back. The extension puts its name, version and last UI language in the address:
 //   https://feedback.cleedek.com/bye?ext=edge-trim&v=1.2.0&lang=cs
-// Nothing personal is in that address. The answer is emailed like the feedback form and is not stored here.
+// Nothing personal is in that address. The answer is emailed like the feedback form and is not stored here,
+// except "My language was missing": which language (and an email, only until that language is released)
+// is kept for the dashboard, see language.js.
 
 import { EXTENSIONS, EMAIL, clean } from './shared.js';
-import { STRINGS, RTL, ALIASES } from './bye-strings.js';
+import { STRINGS, SUBS, RTL, ALIASES } from './bye-strings.js';
+import { LANG } from './language-strings.js';
+import { MISSING, HAVE, OTHER, MAX_TYPED, langDone, pickedLanguage, englishName, saveLanguage } from './language.js';
 
 // What each reason says in the email (in English), and which reasons each extension shows, in order.
 // The texts people see are in bye-strings.js under the same keys.
@@ -27,11 +31,12 @@ const REASONS = {
   subtitleTranslation: "subtitle translation wasn't good enough",
   covers: 'subtitles covered the video',
   slowVideo: 'slowed the browser or video',
+  language: 'their language was missing',
 };
 const LISTS = {
   'edge-trim': ['badCrop', 'imageSite', 'feature', 'bug', 'oneTime', 'alternative', 'other'],
   'snap-translate': ['ocr', 'translation', 'aiSetup', 'site', 'bug', 'alternative', 'notNeeded', 'other'],
-  'subtitle-overlay': ['site', 'subtitlesSync', 'subtitleTranslation', 'covers', 'slowVideo', 'bug', 'alternative', 'other'],
+  'subtitle-overlay': ['site', 'subtitlesSync', 'subtitleTranslation', 'language', 'covers', 'slowVideo', 'bug', 'alternative', 'other'],
   '': ['expectations', 'bug', 'site', 'feature', 'slow', 'alternative', 'notNeeded', 'other'], // no extension in the address
 };
 // Reasons that ask a follow-up right under them: [label key, placeholder key, line in the email].
@@ -39,9 +44,26 @@ const FIELDS = {
   site: ['site', 'sitePlaceholder', 'Website'],
   imageSite: ['siteImage', 'siteImagePlaceholder', 'Picture or website'],
 };
+// Subtitle Overlay's "subtitles didn't show up or were out of sync" asks where and what happened, right under it:
+// one of the last websites with a video (the extension puts them after "#" in the address) or a typed one,
+// and one of these. What each says in the email; the texts people see are in SUBS (bye-strings.js).
+const SUBS_REASON = 'subtitlesSync';
+const SYMPTOMS = {
+  notShown: "didn't show up at all",
+  outOfSync: 'showed, but out of sync',
+  disappeared: 'showed, then disappeared',
+  wrongLanguage: 'wrong language',
+};
+// "My language was missing" opens the language chips under it and the "I'll write to you" card by the email.
+// Its texts are in language-strings.js.
+const LANG_REASON = 'language';
+const subsDone = (code) => SUBS[code] && ['where', 'other', 'recentHint', 'what'].every((k) => SUBS[code][k])
+  && Object.keys(SYMPTOMS).every((k) => SUBS[code].symptoms?.[k]);
 // A language counts for an extension only when every one of its texts is translated (Edge Trim has fewer languages).
 const LANGUAGES = Object.fromEntries(Object.entries(LISTS).map(([ext, list]) => [ext,
-  new Set(Object.keys(STRINGS).filter((code) => list.every((key) => STRINGS[code].reasons[key] && (!FIELDS[key] || FIELDS[key].every((f, i) => i === 2 || STRINGS[code][f])))))]));
+  new Set(Object.keys(STRINGS).filter((code) => list.every((key) => key === LANG_REASON ? langDone(code)
+    : STRINGS[code].reasons[key] && (!FIELDS[key] || FIELDS[key].every((f, i) => i === 2 || STRINGS[code][f])))
+    && (!list.includes(SUBS_REASON) || subsDone(code))))]));
 const MAX_MESSAGE = 2000;
 const MAX_SITE = 300;
 const VERSION = /^\d{1,5}(\.\d{1,5}){0,3}$/;
@@ -76,7 +98,9 @@ export function byePage(request) {
   const fieldReason = list.find((key) => FIELDS[key]) || '';
   const nonce = crypto.randomUUID().replace(/-/g, '');
   // What the script needs, kept out of the markup. "<" is escaped so the text can't close the script tag.
-  const data = JSON.stringify({ ext, version, lang, fieldReason, sending: t.sending, send: t.send, more: t.more, moreOther: t.moreOther, emailBad: t.emailBad })
+  const subsReason = list.includes(SUBS_REASON) ? SUBS_REASON : '';
+  const langReason = list.includes(LANG_REASON) ? LANG_REASON : '';
+  const data = JSON.stringify({ ext, version, lang, fieldReason, subsReason, langReason, have: HAVE[ext] || [], sending: t.sending, send: t.send, more: t.more, moreOther: t.moreOther, emailBad: t.emailBad })
     .replace(/</g, '\\u003c');
 
   // "Doesn't work on a site" (or Edge Trim's picture-or-site reason) asks which one right under the choice.
@@ -88,8 +112,61 @@ export function byePage(request) {
             <input id="site" type="text" dir="auto" inputmode="url" autocomplete="off" spellcheck="false" maxlength="${MAX_SITE}" placeholder="${escape(t[placeholderKey])}">
           </div>
         </div>`;
+  // Where and what for the subtitles reason. The page's script fills the list of websites from the address
+  // (after "#", which never reaches this server); without any, the typed field shows on its own.
+  const u = SUBS[lang];
+  const subsField = !subsReason ? '' : `
+        <div id="subsExtra" class="reason-extra" inert>
+          <div class="reason-extra-inner">
+            <div id="recentBox" class="recent" hidden>
+              <p id="whereLabel" class="label">${escape(u.where)}</p>
+              <div id="recent" class="sites" role="radiogroup" aria-labelledby="whereLabel"></div>
+              <p class="hint">${escape(u.recentHint)}</p>
+              <button id="otherSite" type="button" class="link">${escape(u.other)}</button>
+            </div>
+            <div id="typedBox" class="typed">
+              <label id="typedLabel" for="subsSite" class="label">${escape(t.site)}</label>
+              <input id="subsSite" type="text" dir="auto" inputmode="url" autocomplete="off" spellcheck="false" maxlength="${MAX_SITE}" placeholder="${escape(t.sitePlaceholder)}">
+            </div>
+            <p id="whatLabel" class="label what">${escape(u.what)}</p>
+            <div class="chips" role="radiogroup" aria-labelledby="whatLabel">${Object.keys(SYMPTOMS).map((k) => `
+              <label class="chip"><input type="radio" name="symptom" value="${k}"><span>${escape(u.symptoms[k])}</span></label>`).join('')}
+            </div>
+          </div>
+        </div>`;
+  // Which language, right under the reason: the chips (each in its own language and script), then
+  // "Another language" with a field. The page's script preselects the browser's language when it's missing.
+  const L = LANG[lang] || LANG.en;
+  const langField = !langReason ? '' : `
+        <div id="langExtra" class="reason-extra" inert>
+          <div class="reason-extra-inner">
+            <p id="langLabel" class="label">${escape(L.which)}</p>
+            <div id="langChips" class="chips" role="radiogroup" aria-labelledby="langLabel">${MISSING.map(([code, native]) => `
+              <label class="chip"><input type="radio" name="lang" value="${code}"><span lang="${code}" dir="auto">${escape(native)}</span></label>`).join('')}
+              <label class="chip other"><input type="radio" name="lang" value="${OTHER}"><span>${escape(L.other)}</span></label>
+            </div>
+            <div id="otherLangBox" hidden>
+              <input id="langOther" type="text" dir="auto" autocomplete="off" maxlength="${MAX_TYPED}" placeholder="${escape(L.otherPlaceholder)}" aria-label="${escape(L.other)}">
+            </div>
+          </div>
+        </div>`;
+  // For that reason the email sits in a card that says what happens with it.
+  const promise = !langReason ? '' : `
+          <div id="promise" class="promise" hidden>
+            <span class="promise-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 6-10 7L2 6"/></svg></span>
+            <div class="promise-body">
+              <p class="promise-title">${escape(L.promiseTitle)}</p>
+              <p class="promise-text">${escape(L.promiseText)}</p>
+              <div class="field">
+                <label for="emailLang" class="label">${escape(t.email)}</label>
+                <input id="emailLang" type="email" dir="ltr" autocomplete="email" inputmode="email">
+                <p id="emailLangHint" class="hint bad" hidden>${escape(t.emailBad)}</p>
+              </div>
+            </div>
+          </div>`;
+  const label = (key) => key === LANG_REASON ? L.reason : t.reasons[key];
   const reasons = list.map((key) => `
-        <label class="reason"><input type="radio" name="reason" value="${key}"><span class="dot" aria-hidden="true"></span><span>${escape(t.reasons[key])}</span></label>${key === fieldReason ? siteField : ''}`).join('');
+        <label class="reason"><input type="radio" name="reason" value="${key}"><span class="dot" aria-hidden="true"></span><span>${escape(label(key))}</span></label>${key === fieldReason ? siteField : ''}${key === subsReason ? subsField : ''}${key === langReason ? langField : ''}`).join('');
 
   const html = `<!doctype html>
 <html lang="${lang}" dir="${RTL.has(lang) ? 'rtl' : 'ltr'}">
@@ -114,12 +191,12 @@ export function byePage(request) {
         <legend class="sr-only">${fill(t.question, name)}</legend>${reasons}
       </fieldset>
       <div id="details" class="details" inert>
-        <div class="details-inner">
+        <div class="details-inner">${promise}
           <div class="field">
             <label id="moreLabel" for="message" class="label">${escape(t.more)}</label>
             <textarea id="message" dir="auto" rows="3" maxlength="${MAX_MESSAGE}"></textarea>
           </div>
-          <div class="field">
+          <div id="emailField" class="field">
             <label for="email" class="label">${escape(t.email)}</label>
             <input id="email" type="email" dir="ltr" autocomplete="email" inputmode="email" aria-describedby="emailHint">
             <p id="emailHint" class="hint">${escape(t.emailHint)}</p>
@@ -135,6 +212,7 @@ export function byePage(request) {
     <h1 tabindex="-1">${escape(t.sentTitle)}</h1>
     <p class="muted">${fill(t.sentText, name)}</p>
     <p id="sentEmail" class="muted" hidden>${escape(t.sentEmail)}</p>
+    <p id="sentLang" class="muted" hidden>${escape(L.sentLang)}</p>
   </section>
   <section id="failed" class="state" hidden>
     <div class="badge fail"><svg width="22" height="22" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v6.5M8 12.6v.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></div>
@@ -159,6 +237,8 @@ ${SCRIPT}</script>
   });
 }
 
+const ago = (minutes) => minutes < 90 ? `${minutes} min` : minutes < 2880 ? `${Math.round(minutes / 60)} h` : `${Math.round(minutes / 1440)} days`;
+
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
 export async function byeAnswer(request, env) {
@@ -176,7 +256,12 @@ export async function byeAnswer(request, env) {
   const extension = EXTENSIONS[data?.ext];
   const reason = extension && LISTS[data.ext].includes(data?.reason) ? data.reason : '';
   const message = clean(data?.message, MAX_MESSAGE + 1);
-  const site = FIELDS[reason] ? clean(data?.site, MAX_SITE).replace(/\s+/g, ' ') : '';
+  const site = FIELDS[reason] || reason === SUBS_REASON ? clean(data?.site, MAX_SITE).replace(/\s+/g, ' ') : '';
+  // For the subtitles reason: picked from the recent websites (and how long before, in minutes) or typed.
+  const picked = reason === SUBS_REASON && site && data?.siteFrom === 'recent';
+  const minutes = picked && Number.isInteger(data?.siteAge) && data.siteAge >= 0 && data.siteAge < 20000 ? data.siteAge : -1;
+  const symptom = reason === SUBS_REASON && SYMPTOMS[data?.symptom] ? data.symptom : '';
+  const language = reason === LANG_REASON ? pickedLanguage(data) : null;
   const email = clean(data?.email, 254);
   const version = VERSION.test(data?.version || '') ? data.version : '';
   const lang = STRINGS[data?.lang] ? data.lang : clean(data?.lang, 12).replace(/[^\w-]/g, '');
@@ -185,8 +270,11 @@ export async function byeAnswer(request, env) {
 
   const label = REASONS[reason];
   const text = [
-    `Reason: ${label} (${STRINGS.cs.reasons[reason]})`,
-    ...(site ? [`${FIELDS[reason][2]}: ${site}`] : []),
+    `Reason: ${label} (${reason === LANG_REASON ? LANG.cs.reason : STRINGS.cs.reasons[reason]})`,
+    ...(site && FIELDS[reason] ? [`${FIELDS[reason][2]}: ${site}`] : []),
+    ...(site && reason === SUBS_REASON ? [`Website: ${site} (${picked ? `picked from recent videos${minutes >= 0 ? `, ${ago(minutes)} before removal` : ''}` : 'typed'})`] : []),
+    ...(symptom ? [`What happened: ${SYMPTOMS[symptom]} (${SUBS.cs.symptoms[symptom]})`] : []),
+    ...(reason === LANG_REASON ? [`Language: ${language ? englishName(language.key, language.typed) : 'not picked'}`] : []),
     '',
     message || '(no text)',
     '',
@@ -207,6 +295,12 @@ export async function byeAnswer(request, env) {
   } catch (error) {
     console.error('send failed', error?.message); // the error only, never the answer
     return json(502, { error: 'send' });
+  }
+  // Kept for the dashboard only once the email above went out, so "Try again" doesn't count it twice.
+  // If saving fails the answer still reached Filip, so the page says thanks anyway.
+  if (language && env.DB) {
+    try { await saveLanguage(env, { ext: data.ext, picked: language, pageLang: STRINGS[data?.lang] ? data.lang : '', email, version }); }
+    catch (error) { console.error('language save failed', error?.message); }
   }
   return json(200, { ok: true });
 }
@@ -279,6 +373,43 @@ h1:focus { outline: none; }
 .reason-extra input::placeholder { color: var(--faint); }
 .reason-extra input:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 
+/* Under the subtitles reason: the last websites with a video, the typed one, and what happened. */
+.recent, .typed { display: flex; flex-direction: column; gap: 6px; }
+.what { margin: 6px 0 0; }
+.reason-extra p.label { margin: 0; }
+.sites { display: flex; flex-direction: column; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--bg); overflow: hidden; }
+.site { display: flex; align-items: center; gap: 10px; padding: 8px 10px; cursor: pointer; transition: background-color .15s var(--ease); }
+.site + .site { border-top: 1px solid var(--line); }
+.site:hover { background: var(--panel-hover); }
+.site .check { flex: none; width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--line-strong); transition: border .15s var(--ease); }
+.site .name { font-weight: 500; overflow-wrap: anywhere; }
+.site .when { margin-inline-start: auto; font-size: 12px; color: var(--faint); white-space: nowrap; }
+.site:has(input:checked) { background: var(--accent-soft); }
+.site:has(input:checked) .check { border: 5px solid var(--accent); }
+.site:has(input:focus-visible), .chip:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+.reason-extra .sites input, .reason-extra .chips input { position: absolute; opacity: 0; pointer-events: none; width: auto; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip {
+  font-size: 13px; color: var(--text); background: var(--bg); border: 1px solid var(--line-strong); border-radius: 999px;
+  padding: 5px 11px; cursor: pointer; transition: background-color .15s var(--ease), border-color .15s var(--ease), color .15s var(--ease);
+}
+.chip:hover { border-color: var(--accent); }
+.chip:has(input:checked) { background: var(--accent); border-color: var(--accent); color: oklch(0.99 0.003 290); }
+button.link { width: auto; align-self: flex-start; padding: 0; border: 0; background: none; color: var(--link); font-size: 12px; }
+button.link:hover { text-decoration: underline; }
+
+/* "My language was missing": the chips with each language in its own script, and the card around the email. */
+.chip.other { border-style: dashed; }
+#otherLangBox { padding-top: 2px; }
+.promise { display: flex; gap: 12px; margin-top: 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+.promise-icon { flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; background: var(--accent-soft); color: var(--link); }
+.promise-body { flex: 1; min-width: 0; }
+.promise p { margin: 0; }
+.promise .promise-title { font-weight: 600; margin-bottom: 2px; }
+.promise-text { color: var(--muted); font-size: 13px; }
+.promise .field { padding-top: 10px; }
+.promise input[type=email] { background-color: var(--bg); }
+
 /* The text and email fields open once a reason is picked. */
 .details { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows .3s var(--ease), opacity .2s var(--ease); }
 .details.open { grid-template-rows: 1fr; opacity: 1; }
@@ -318,6 +449,79 @@ button:disabled { opacity: .45; cursor: default; pointer-events: none; }
 const SCRIPT = `
 const $ = (id) => document.getElementById(id);
 const form = $('form'), details = $('details'), message = $('message'), email = $('email'), send = $('send');
+// The last websites with a video, from the extension: #sites=netflix.com~1731300000,youtube.com~1731290000
+// (seconds). Read here only: the part after "#" is never sent to the server. Newest first, at most three, a week old.
+const recent = (() => {
+  try {
+    const raw = new URLSearchParams(location.hash.slice(1)).get('sites') || '';
+    return raw.split(',').map((item) => {
+      const [host, sec] = item.split('~');
+      return { host, minutes: Math.floor((Date.now() / 1000 - Number(sec)) / 60) };
+    }).filter((s) => /^[a-z0-9.-]{1,100}$/.test(s.host) && s.minutes > -5 && s.minutes < 7 * 1440).slice(0, 3)
+      .map((s) => ({ ...s, minutes: Math.max(0, s.minutes) }));
+  } catch { return []; }
+})();
+const when = (minutes) => {
+  const rtf = new Intl.RelativeTimeFormat(PAGE.lang, { numeric: 'auto', style: 'short' });
+  if (minutes < 1) return rtf.format(0, 'minute');
+  if (minutes < 60) return rtf.format(-minutes, 'minute');
+  if (minutes < 1440) return rtf.format(-Math.round(minutes / 60), 'hour');
+  return rtf.format(-Math.round(minutes / 1440), 'day');
+};
+if (PAGE.subsReason && recent.length) {
+  const list = $('recent');
+  recent.forEach((s, i) => {
+    const row = document.createElement('label');
+    row.className = 'site';
+    row.innerHTML = '<input type="radio" name="recentSite"><span class="check" aria-hidden="true"></span><span class="name" dir="ltr"></span><span class="when"></span>';
+    const input = row.querySelector('input');
+    input.value = s.host;
+    input.dataset.minutes = s.minutes;
+    input.checked = i === 0; // the newest: most likely the one that didn't work
+    row.querySelector('.name').textContent = s.host;
+    row.querySelector('.when').textContent = when(s.minutes);
+    list.append(row);
+  });
+  list.addEventListener('change', () => { $('typedBox').hidden = true; });
+  $('recentBox').hidden = false;
+  $('typedBox').hidden = true;
+  $('otherSite').addEventListener('click', () => {
+    for (const input of list.querySelectorAll('input')) input.checked = false;
+    $('typedBox').hidden = false;
+    $('subsSite').focus();
+  });
+}
+
+// "My language was missing": each chip's name in the page's language as a tooltip, and the browser's own
+// language preselected when the extension doesn't have it (moved to the front if it's a chip, otherwise
+// written into "Another language"). The extension's languages come in PAGE.have.
+const langChips = $('langChips');
+if (langChips) {
+  let names = null;
+  try { names = new Intl.DisplayNames([PAGE.lang, 'en'], { type: 'language' }); } catch {}
+  const nameOf = (code) => { try { return names?.of(code) || ''; } catch { return ''; } };
+  for (const input of langChips.querySelectorAll('input')) if (input.value !== 'other') input.parentElement.title = nameOf(input.value);
+  const have = new Set(PAGE.have);
+  const mine = (navigator.languages?.length ? navigator.languages : [navigator.language || ''])
+    .map((tag) => String(tag).toLowerCase().split(/[-_]/)[0]).find((code) => /^[a-z]{2,3}$/.test(code) && !have.has(code));
+  if (mine) {
+    const chip = langChips.querySelector('input[value="' + mine + '"]');
+    if (chip) {
+      chip.checked = true;
+      langChips.prepend(chip.closest('label'));
+    } else if (nameOf(mine)) {
+      langChips.querySelector('input[value=other]').checked = true;
+      $('langOther').value = nameOf(mine);
+      $('otherLangBox').hidden = false;
+    }
+  }
+  langChips.addEventListener('change', () => {
+    const other = langChips.querySelector('input[value=other]').checked;
+    $('otherLangBox').hidden = !other;
+    if (other && pointer) $('langOther').focus({ preventScroll: true });
+  });
+}
+
 const EMAIL = /^[^\\s@<>,;:"]{1,64}@[^\\s@<>,;:"]{1,189}\\.[^\\s@<>,;:".]{2,}$/;
 
 // Picked with a click: jump into the website field. With the keyboard, arrows keep moving between reasons.
@@ -335,6 +539,21 @@ form.addEventListener('change', (event) => {
     extra.inert = !onSite;
     if (onSite && pointer) $('site').focus({ preventScroll: true });
   }
+  const onSubs = event.target.value === PAGE.subsReason;
+  const subs = $('subsExtra');
+  if (subs) {
+    subs.classList.toggle('open', onSubs);
+    subs.inert = !onSubs;
+    if (onSubs && pointer && !recent.length) $('subsSite').focus({ preventScroll: true });
+  }
+  const onLang = event.target.value === PAGE.langReason;
+  const langBox = $('langExtra');
+  if (langBox) {
+    langBox.classList.toggle('open', onLang);
+    langBox.inert = !onLang;
+    $('promise').hidden = !onLang;
+    $('emailField').hidden = onLang;
+  }
   $('moreLabel').textContent = other ? PAGE.moreOther : PAGE.more;
   send.disabled = false;
   if (!details.classList.contains('open')) {
@@ -348,19 +567,50 @@ email.addEventListener('input', () => {
   email.removeAttribute('aria-invalid');
   $('emailHint').classList.remove('bad');
 });
+$('emailLang')?.addEventListener('input', () => {
+  $('emailLang').removeAttribute('aria-invalid');
+  $('emailLangHint').hidden = true;
+});
+const onLangReason = () => !!PAGE.langReason && form.elements.reason.value === PAGE.langReason;
+function langAnswer() {
+  if (!onLangReason()) return {};
+  return { language: form.elements.lang?.value || '', languageOther: $('langOther').value };
+}
 
 function show(id) {
   for (const s of ['ask', 'sent', 'failed']) $(s).hidden = s !== id;
   $(id).querySelector('h1')?.focus();
 }
 
+const pickedSite = () => document.querySelector('input[name=recentSite]:checked');
+function siteAnswer() {
+  const reason = form.elements.reason.value;
+  if (reason === PAGE.fieldReason) return $('site').value;
+  if (reason !== PAGE.subsReason) return '';
+  return pickedSite()?.value || $('subsSite').value;
+}
+function subsAnswer() {
+  if (form.elements.reason.value !== PAGE.subsReason) return {};
+  const picked = pickedSite();
+  return {
+    siteFrom: picked ? 'recent' : 'typed',
+    siteAge: picked ? Number(picked.dataset.minutes) : undefined,
+    symptom: form.elements.symptom?.value || '',
+  };
+}
+
 async function submit() {
-  const address = email.value.trim();
+  const onLang = onLangReason();
+  const input = onLang ? $('emailLang') : email;
+  const address = input.value.trim();
   if (address && !EMAIL.test(address)) {
-    email.setAttribute('aria-invalid', 'true');
-    $('emailHint').textContent = PAGE.emailBad;
-    $('emailHint').classList.add('bad');
-    email.focus();
+    input.setAttribute('aria-invalid', 'true');
+    if (onLang) $('emailLangHint').hidden = false;
+    else {
+      $('emailHint').textContent = PAGE.emailBad;
+      $('emailHint').classList.add('bad');
+    }
+    input.focus();
     return;
   }
   send.disabled = true;
@@ -371,11 +621,12 @@ async function submit() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         ext: PAGE.ext, version: PAGE.version, lang: PAGE.lang,
-        reason: form.elements.reason.value, site: form.elements.reason.value === PAGE.fieldReason ? $('site').value : '', message: message.value, email: address,
+        reason: form.elements.reason.value, site: siteAnswer(), message: message.value, email: address, ...subsAnswer(), ...langAnswer(),
       }),
     });
     if (!res.ok) throw new Error(res.status);
-    $('sentEmail').hidden = !address;
+    $('sentEmail').hidden = !address || onLang;
+    $('sentLang').hidden = !address || !onLang;
     show('sent');
   } catch {
     show('failed');
