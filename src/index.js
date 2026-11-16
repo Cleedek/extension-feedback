@@ -1,11 +1,12 @@
-// Takes a message from the feedback form in the extensions and emails it to the owner.
-// The receiving address lives in the Worker's settings, so it is never in the public extension code.
-// Message text from the form is not stored or logged here. Problem reports
-// (/report, only a site's name and a few checks) are saved for the dashboard at /admin.
+// Takes a message from the feedback form in the extensions and keeps it in the inbox (inbox.js),
+// which Filip gets as one summary email every 3 days and can read any time on the dashboard at /admin.
+// Problem reports (/report) and answers from the page after removing an extension (/bye) go there too.
+// Inbox rows are deleted after 180 days. Message text is never logged.
 
 import { EXTENSIONS, EMAIL, clean } from './shared.js';
 import { byePage, byeAnswer } from './bye.js';
-import { saveReport, weekly } from './report.js';
+import { saveReport } from './report.js';
+import { keep, digest } from './inbox.js';
 import { admin } from './admin.js';
 
 const TYPES = { problem: 'problem', idea: 'idea', other: 'message' };
@@ -84,22 +85,16 @@ export default {
     ].join('\n');
 
     try {
-      await env.EMAIL.send({
-        to: env.TO,
-        from: env.FROM,
-        subject: `${extension}: ${type}`,
-        text,
-        ...(email ? { replyTo: email } : {}),
-      });
+      await keep(env, { kind: 'feedback', ext: data.ext, tag: type, note: message, subject: `${extension}: ${type}`, body: text, replyTo: email });
     } catch (error) {
-      console.error('send failed', error?.message); // the error only, never the message
+      console.error('save failed', error?.message); // the error only, never the message
       return reply(502, { error: 'send' }, origin);
     }
     return reply(200, { ok: true }, origin);
   },
 
-  // Every Monday morning (wrangler.jsonc "triggers"): the week's summary, if there was enough.
+  // Every morning (wrangler.jsonc "triggers"): the summary email, if 3 days passed and something new came.
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(weekly(env));
+    ctx.waitUntil(digest(env));
   },
 };

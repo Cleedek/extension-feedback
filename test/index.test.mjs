@@ -1,42 +1,47 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../src/index.js';
+import { localD1 } from './d1.mjs';
 
 const ORIGIN = 'chrome-extension://abc';
 const good = { ext: 'edge-trim', type: 'problem', message: 'It broke', email: '', tech: { version: '1.1.0', os: 'macOS' } };
 
 function env({ limited = false, fail = false } = {}) {
   const sent = [];
+  const DB = localD1();
+  // fail: the database and the fallback email both fail.
+  if (fail) DB.prepare = () => ({ bind: () => ({ run: async () => { throw new Error('db down'); } }) });
   return {
-    sent,
+    sent, DB,
     TO: 'owner@example.com',
     FROM: 'feedback@cleedek.com',
     LIMIT: { limit: async () => ({ success: !limited }) },
     EMAIL: { send: async (mail) => { if (fail) throw new Error('nope'); sent.push(mail); } },
   };
 }
+// What went to the inbox, shaped like the emails these tests used to read.
+const box = (e) => e.DB.raw.prepare('SELECT * FROM inbox ORDER BY id').all().map((r) => ({ ...r, text: r.body, replyTo: r.reply_to ?? undefined }));
 const post = (body, origin = ORIGIN) => new Request('https://feedback.cleedek.com/', {
   method: 'POST',
   headers: { 'Content-Type': 'application/json', ...(origin ? { Origin: origin } : {}) },
   body: typeof body === 'string' ? body : JSON.stringify(body),
 });
 
-test('a good message is emailed and the extension may read the answer', async () => {
+test('a good message is kept for the summary and the extension may read the answer', async () => {
   const e = env();
   const res = await worker.fetch(post(good), e);
   assert.equal(res.status, 200);
   assert.equal(res.headers.get('Access-Control-Allow-Origin'), ORIGIN);
-  assert.equal(e.sent[0].to, 'owner@example.com');
-  assert.equal(e.sent[0].subject, 'Edge Trim: problem');
-  assert.match(e.sent[0].text, /It broke/);
-  assert.match(e.sent[0].text, /version: 1\.1\.0/);
-  assert.equal(e.sent[0].replyTo, undefined);
+  assert.equal(box(e)[0].subject, 'Edge Trim: problem');
+  assert.match(box(e)[0].text, /It broke/);
+  assert.match(box(e)[0].text, /version: 1\.1\.0/);
+  assert.equal(box(e)[0].replyTo, undefined);
 });
 
 test('a reply address is passed on', async () => {
   const e = env();
   await worker.fetch(post({ ...good, email: 'a@b.cz' }), e);
-  assert.equal(e.sent[0].replyTo, 'a@b.cz');
+  assert.equal(box(e)[0].replyTo, 'a@b.cz');
 });
 
 test('the preflight request gets through', async () => {
@@ -49,7 +54,7 @@ test('refuses websites and missing origins', async () => {
   for (const origin of ['https://evil.example', null]) {
     const e = env();
     assert.equal((await worker.fetch(post(good, origin), e)).status, 403);
-    assert.equal(e.sent.length, 0);
+    assert.equal(box(e).length, 0);
   }
 });
 
@@ -68,7 +73,7 @@ test('refuses bad input without sending', async () => {
     const e = env();
     const res = await worker.fetch(post(body === null ? 'null' : body), e);
     assert.equal(res.status, 400, JSON.stringify(body));
-    assert.equal(e.sent.length, 0);
+    assert.equal(box(e).length, 0);
   }
 });
 
@@ -80,13 +85,25 @@ test('only POST is accepted', async () => {
 test('the limit per address stops sending', async () => {
   const e = env({ limited: true });
   assert.equal((await worker.fetch(post(good), e)).status, 429);
-  assert.equal(e.sent.length, 0);
+  assert.equal(box(e).length, 0);
 });
 
-test('a failed send is reported, not hidden', async () => {
-  const res = await worker.fetch(post(good), env({ fail: true }));
+test('a failed save is reported, not hidden', async () => {
+  const e = env({ fail: true });
+  const res = await worker.fetch(post(good), e);
   assert.equal(res.status, 502);
 });
+
+test('if the database fails, the message is emailed right away instead', async () => {
+  const e = env({ fail: true });
+  e.EMAIL.send = async (mail) => { e.sent.push(mail); };
+  const res = await worker.fetch(post({ ...good, email: 'a@b.cz' }), e);
+  assert.equal(res.status, 200);
+  assert.equal(e.sent.length, 1);
+  assert.equal(e.sent[0].subject, 'Edge Trim: problem');
+  assert.equal(e.sent[0].replyTo, 'a@b.cz');
+});
+
 
 // ---------- the page after removing an extension (/bye) ----------
 const BYE = 'https://feedback.cleedek.com/bye';
@@ -118,17 +135,17 @@ test('an answer is emailed with the reason in the subject', async () => {
   const e = env();
   const res = await worker.fetch(byePost(answer), e);
   assert.equal(res.status, 200);
-  assert.equal(e.sent[0].subject, '[Uninstall] Edge Trim 1.2.0: bug or stopped working');
-  assert.match(e.sent[0].text, /Objevila se chyba/);
-  assert.match(e.sent[0].text, /Padá to/);
-  assert.equal(e.sent[0].replyTo, undefined);
+  assert.equal(box(e)[0].subject, '[Uninstall] Edge Trim 1.2.0: bug or stopped working');
+  assert.match(box(e)[0].text, /Objevila se chyba/);
+  assert.match(box(e)[0].text, /Padá to/);
+  assert.equal(box(e)[0].replyTo, undefined);
 });
 
 test('a reason alone is enough, an email is passed on', async () => {
   const e = env();
   await worker.fetch(byePost({ ext: 'snap-translate', reason: 'notNeeded', email: 'a@b.cz' }), e);
-  assert.equal(e.sent[0].subject, "[Uninstall] Snap Translate: doesn't need it anymore");
-  assert.equal(e.sent[0].replyTo, 'a@b.cz');
+  assert.equal(box(e)[0].subject, "[Uninstall] Snap Translate: doesn't need it anymore");
+  assert.equal(box(e)[0].replyTo, 'a@b.cz');
 });
 
 test('the answer is refused from other sites or with bad fields', async () => {
@@ -144,20 +161,20 @@ test('the answer is refused from other sites or with bad fields', async () => {
     const e = env();
     const res = await worker.fetch(byePost(body, origin), e);
     assert.ok(res.status === 403 || res.status === 400, JSON.stringify(body));
-    assert.equal(e.sent.length, 0);
+    assert.equal(box(e).length, 0);
   }
 });
 
 test('the follow-up field is sent only with its reason, worded per extension', async () => {
   const e = env();
   await worker.fetch(byePost({ ...answer, ext: 'subtitle-overlay', reason: 'site', site: '  youtube.com/watch ' }), e);
-  assert.match(e.sent[0].text, /Website: youtube\.com\/watch\n/);
+  assert.match(box(e)[0].text, /Website: youtube\.com\/watch\n/);
   const e2 = env();
   await worker.fetch(byePost({ ...answer, ext: 'edge-trim', reason: 'imageSite', site: 'logo.png' }), e2);
-  assert.match(e2.sent[0].text, /Picture or website: logo\.png/);
+  assert.match(box(e2)[0].text, /Picture or website: logo\.png/);
   const e3 = env();
   await worker.fetch(byePost({ ...answer, ext: 'subtitle-overlay', reason: 'bug', site: 'youtube.com' }), e3);
-  assert.doesNotMatch(e3.sent[0].text, /Website/);
+  assert.doesNotMatch(box(e3)[0].text, /Website/);
 });
 
 test('each extension shows only its own reasons and refuses the others', async () => {
@@ -186,7 +203,7 @@ test('every language has every text, and codes from the browser find the right o
     assert.equal(Boolean(hasEdge), EDGE_LANGS.includes(code), `${code} Edge Trim texts`);
     assert.ok(t.sentText.includes('{name}'), code);
   }
-  assert.equal(Object.keys(STRINGS).length, 31);
+  assert.equal(Object.keys(STRINGS).length, 33);
   const lang = async (q, header) => (await (await worker.fetch(new Request(`${BYE}?${q}`, { headers: header ? { 'Accept-Language': header } : {} }), env())).text()).match(/<html lang="([^"]+)"/)[1];
   assert.equal(await lang('lang=zh-TW'), 'zh-TW');
   assert.equal(await lang('lang=zh-tw'), 'zh-TW');
@@ -196,4 +213,12 @@ test('every language has every text, and codes from the browser find the right o
   assert.equal(await lang('lang=pt-BR'), 'pt');
   assert.equal(await lang('lang=auto', 'de-AT,de'), 'de');
   assert.match(await (await worker.fetch(new Request(`${BYE}?lang=ar`), env())).text(), /dir="rtl"/);
+});
+
+test('nothing is emailed right away when the database works', async () => {
+  const e = env();
+  await worker.fetch(post(good), e);
+  await worker.fetch(byePost(answer), e);
+  assert.equal(e.sent.length, 0);
+  assert.deepEqual(box(e).map((r) => [r.kind, r.tag, r.note]), [['feedback', 'problem', 'It broke'], ['uninstall', 'bug or stopped working', 'Padá to']]);
 });

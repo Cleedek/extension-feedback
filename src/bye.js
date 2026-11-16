@@ -1,13 +1,14 @@
 // The page Chrome opens after someone removes one of the extensions (chrome.runtime.setUninstallURL),
 // and the short answer it sends back. The extension puts its name, version and last UI language in the address:
 //   https://feedback.cleedek.com/bye?ext=edge-trim&v=1.2.0&lang=cs
-// Nothing personal is in that address. The answer is emailed like the feedback form and is not stored here,
-// except "My language was missing": which language (and an email, only until that language is released)
-// is kept for the dashboard, see language.js.
+// Nothing personal is in that address. The answer goes to the inbox like the feedback form (inbox.js:
+// summary email every 3 days, dashboard, deleted after 180 days). For "My language was missing",
+// which language (and an email, only until that language is released) is also kept, see language.js.
 
 import { EXTENSIONS, EMAIL, clean } from './shared.js';
 import { STRINGS, SUBS, RTL, ALIASES } from './bye-strings.js';
 import { LANG } from './language-strings.js';
+import { keep } from './inbox.js';
 import { MISSING, HAVE, OTHER, MAX_TYPED, langDone, pickedLanguage, englishName, saveLanguage } from './language.js';
 
 // What each reason says in the email (in English), and which reasons each extension shows, in order.
@@ -285,19 +286,16 @@ export async function byeAnswer(request, env) {
   ].join('\n');
 
   try {
-    await env.EMAIL.send({
-      to: env.TO,
-      from: env.FROM,
-      subject: `[Uninstall] ${extension}${version ? ` ${version}` : ''}: ${label}`,
-      text,
-      ...(email ? { replyTo: email } : {}),
+    await keep(env, {
+      kind: 'uninstall', ext: data.ext, tag: label, site, note: message,
+      subject: `[Uninstall] ${extension}${version ? ` ${version}` : ''}: ${label}`, body: text, replyTo: email,
     });
   } catch (error) {
-    console.error('send failed', error?.message); // the error only, never the answer
+    console.error('save failed', error?.message); // the error only, never the answer
     return json(502, { error: 'send' });
   }
-  // Kept for the dashboard only once the email above went out, so "Try again" doesn't count it twice.
-  // If saving fails the answer still reached Filip, so the page says thanks anyway.
+  // Kept for the dashboard only once the answer above was saved, so "Try again" doesn't count it twice.
+  // If this fails the answer is still in the inbox, so the page says thanks anyway.
   if (language && env.DB) {
     try { await saveLanguage(env, { ext: data.ext, picked: language, pageLang: STRINGS[data?.lang] ? data.lang : '', email, version }); }
     catch (error) { console.error('language save failed', error?.message); }

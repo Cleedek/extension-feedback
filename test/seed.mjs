@@ -2,6 +2,7 @@
 import { saveReport } from '../src/report.js';
 import { setSite } from '../src/admin.js';
 import { saveLanguage } from '../src/language.js';
+import { keep } from '../src/inbox.js';
 
 export async function seed(env, now = Date.now()) {
   const DAY = 864e5;
@@ -22,11 +23,19 @@ export async function seed(env, now = Date.now()) {
   // Missing languages from the page after removing the extension.
   const ask = (key, typed, daysAgo, email = '', pageLang = 'en') => saveLanguage(env, {
     ext: 'subtitle-overlay', picked: { key, typed }, pageLang, email, version: '1.0.19' }, now - daysAgo * DAY);
-  for (let i = 0; i < 9; i++) await ask('fa', '', i * 1.5, i < 7 ? `fa${i}@example.com` : '');
+  for (let i = 0; i < 9; i++) await ask('ur', '', i * 1.5, i < 7 ? `ur${i}@example.com` : '');
   for (let i = 0; i < 6; i++) await ask('ru', '', 2 + i * 3, i < 2 ? `ru${i}@example.com` : '', 'uk');
-  for (let i = 0; i < 3; i++) await ask('bn', '', 6 + i * 4, i < 1 ? 'bn@example.com' : '');
+  for (let i = 0; i < 3; i++) await ask('mr', '', 6 + i * 4, i < 1 ? 'mr@example.com' : '');
   await ask('other:albánština', 'albánština', 12, 'sq@example.com', 'cs');
   await ask('other:albánština', 'Albánština', 15, '', 'cs');
   await ask('sw', '', 20);
+  // Messages and uninstall answers for the Inbox.
+  const say = (daysAgo, item) => keep(env, { body: `${item.note || '(no text)'}\n\n---\nmade-up example`, subject: item.subject || `${item.kind}: ${item.tag}`, ...item }, now - daysAgo * DAY);
+  await say(0.3, { kind: 'feedback', ext: 'subtitle-overlay', tag: 'idea', note: 'Šlo by přidat nastavení velikosti písma zvlášť pro druhý jazyk?', replyTo: 'tereza@example.com' });
+  await say(0.8, { kind: 'feedback', ext: 'subtitle-overlay', tag: 'problem', note: 'On Max the subtitles are 2 seconds late after I skip forward.' });
+  await say(1.2, { kind: 'uninstall', ext: 'subtitle-overlay', tag: "subtitles didn't show on a website", site: 'max.com', note: 'Nefungovalo to na HBO.' });
+  await say(1.5, { kind: 'uninstall', ext: 'subtitle-overlay', tag: 'too complicated' });
+  await say(2.1, { kind: 'uninstall', ext: 'subtitle-overlay', tag: 'their language was missing', note: 'Need Urdu please', replyTo: 'ali@example.com' });
+  await say(5, { kind: 'feedback', ext: 'subtitle-overlay', tag: 'message', note: 'Thanks, it works great on Netflix!' });
   env.EMAIL = quiet;
 }

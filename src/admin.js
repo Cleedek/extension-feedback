@@ -1,10 +1,12 @@
-// The dashboard at /admin: problem reports per site, by week, and a way to mark
-// a site fixed in a version (reports from older versions stop counting then).
+// The dashboard at /admin: the inbox (every message, uninstall answer and problem report, see inbox.js),
+// problem reports per site, by week, and a way to mark a site fixed in a version
+// (reports from older versions stop counting then).
 // Behind a password (env.ADMIN_PASSWORD), asked by the browser itself.
 
 import { EXTENSIONS, clean } from './shared.js';
 import { PROBLEMS, versionNum } from './report.js';
 import { languageData, releaseLanguage } from './language.js';
+import { digest, lastDigest, DIGEST_EVERY } from './inbox.js';
 
 const WEEK = 7 * 24 * 3600 * 1000;
 const WEEKS = 12;
@@ -52,6 +54,16 @@ export async function admin(request, env) {
     try { body = await request.json(); } catch { return json({ error: 'json' }, 400); }
     return json(await releaseLanguage(env, body));
   }
+  // Inbox: mark an item answered (or not), or send the summary email now.
+  if (url.pathname === '/admin/api/inbox' && request.method === 'POST') {
+    if (request.headers.get('X-Admin') !== '1') return json({ error: 'header' }, 403);
+    let body;
+    try { body = await request.json(); } catch { return json({ error: 'json' }, 400); }
+    if (body?.digest) return json(await digest(env, Date.now(), { force: true }));
+    if (!Number.isInteger(body?.id)) return json({ error: 'fields' }, 400);
+    await env.DB.prepare('UPDATE inbox SET replied_at = ? WHERE id = ?').bind(body.replied ? Date.now() : null, body.id).run();
+    return json({ ok: true });
+  }
   return new Response('Not found', { status: 404 });
 }
 
@@ -80,8 +92,13 @@ export async function data(env, extParam, now = Date.now()) {
     env.DB.prepare(`SELECT version FROM reports WHERE ext = ? AND version_num IS NOT NULL ORDER BY version_num DESC LIMIT 1`).bind(ext),
   ]);
   const languages = await languageData(env, ext);
+  const { results: inbox } = await env.DB.prepare(
+    `SELECT id, created_at, kind, tag, site, note, subject, body, reply_to, replied_at FROM inbox WHERE ext = ? ORDER BY created_at DESC LIMIT 500`,
+  ).bind(ext).all();
+  const digestAt = await lastDigest(env);
   return {
     ext, extensions: EXTENSIONS, problems: PROBLEMS, now, languages, weeks: WEEKS, start, week: WEEK,
+    inbox, digestAt, nextDigest: digestAt ? digestAt + DIGEST_EVERY : null,
     sites: sites.results, weekly: weekly.results, recent: recent.results, decided: decided.results,
     latestVersion: latest.results[0]?.version || '',
   };
@@ -110,7 +127,7 @@ const PAGE = `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>Problem reports</title>
+<title>Extension feedback</title>
 <style>
 :root {
   color-scheme: dark;
@@ -182,15 +199,38 @@ tbody tr:hover, tbody tr.sel { background: var(--panel-2); }
 .lang-native { color: var(--muted); margin-left: 8px; display: inline-block; }
 .lang-form { display: flex; gap: 6px; justify-content: flex-end; align-items: center; flex-wrap: wrap; }
 .lang-form input { width: 84px; padding: 4px 8px; }
+.tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+.tabs button[aria-pressed=true] { background: var(--accent); color: #fff; }
+.tabs button span { opacity: .75; margin-left: 4px; font-variant-numeric: tabular-nums; }
+.msg { background: var(--panel-2); border-radius: 10px; padding: 11px 13px; display: grid; gap: 6px; }
+.msg.done { opacity: .6; }
+.msg .top { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+.msg q { quotes: none; white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg details summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
+.msg pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 var(--mono); margin: 6px 0 0; color: var(--muted); }
+.msg .acts { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.msg a.btn { background: var(--accent); color: #fff; border-radius: 8px; padding: 5px 11px; text-decoration: none; font-size: 13px; }
+.msg .acts button { font-size: 13px; padding: 5px 11px; }
+.chip.kind { background: var(--panel); color: var(--text); }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
-    <div><h1>Problem reports</h1><p class="muted" id="sub">Loading…</p></div>
+    <div><h1>Extension feedback</h1><p class="muted" id="sub">Loading…</p></div>
     <label>Extension <select id="ext"></select></label>
   </header>
+  <div class="card" id="inbox">
+    <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:center">
+      <h2>Inbox</h2>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span class="muted" id="digestInfo"></span><button id="digestNow">Send summary now</button></div>
+    </div>
+    <div class="tabs" id="tabs" role="group" aria-label="Show"></div>
+    <div class="list" id="msgs" style="max-height:none"></div>
+    <button id="moreMsgs" hidden>Show more</button>
+  </div>
+  <h2 style="margin:8px 0 -8px">Problem reports</h2>
   <div class="tiles" id="tiles"></div>
   <div class="card">
     <h2>Reports per week</h2>
@@ -200,7 +240,7 @@ tbody tr:hover, tbody tr.sel { background: var(--panel-2); }
   <div class="card" id="detailCard" hidden></div>
   <div class="card">
     <h2>Sites</h2>
-    <p class="muted" style="margin:0">After you mark a site fixed in a version, only reports from that version or newer count in "Now" and in the emails. Click a row for details.</p>
+    <p class="muted" style="margin:0">After you mark a site fixed in a version, only reports from that version or newer count in "Now" and in the summary email. Click a row for details.</p>
     <div class="tbl"><table>
       <thead><tr><th>Site</th><th>Status</th><th>Last 12 weeks</th><th class="num">7 days</th><th class="num">30 days</th><th class="num">All</th><th class="num">Now</th><th class="num">No site subs</th><th>Last</th></tr></thead>
       <tbody id="rows"></tbody>
@@ -264,7 +304,54 @@ function render() {
   renderDetail();
   renderRecent();
   renderLanguages();
+  renderInbox();
 }
+
+const KINDS = { feedback: 'Message', uninstall: 'Uninstall', report: 'Problem report' };
+let tab = 'people', shown = 30;
+function renderInbox() {
+  const items = D.inbox || [];
+  const fresh = (i) => i.created_at > (D.digestAt || 0);
+  const tabs = [
+    ['people', 'Messages and uninstalls', (i) => i.kind !== 'report'],
+    ['reply', 'To reply', (i) => i.reply_to && !i.replied_at],
+    ['feedback', 'Messages', (i) => i.kind === 'feedback'],
+    ['uninstall', 'Uninstalls', (i) => i.kind === 'uninstall'],
+    ['report', 'Problem reports', (i) => i.kind === 'report'],
+    ['all', 'Everything', () => true],
+  ];
+  $('tabs').innerHTML = tabs.map(([k, l, f]) => '<button data-tab="' + k + '" aria-pressed="' + (tab === k) + '">' + l + '<span>' + items.filter(f).length + '</span></button>').join('');
+  for (const b of $('tabs').querySelectorAll('button')) b.addEventListener('click', () => { tab = b.dataset.tab; shown = 30; renderInbox(); });
+  const list = items.filter(tabs.find((t) => t[0] === tab)[2]);
+  const newCount = items.filter(fresh).length;
+  $('digestInfo').textContent = (D.digestAt ? 'Last summary ' + ago(D.digestAt) + ', next around ' + dateOf(D.nextDigest) : 'No summary sent yet') + ' · ' + newCount + ' new since';
+  $('msgs').innerHTML = list.length ? list.slice(0, shown).map((i) => {
+    const mail = i.reply_to ? 'mailto:' + encodeURIComponent(i.reply_to) + '?subject=' + encodeURIComponent('Re: ' + i.subject) : '';
+    return '<div class="msg' + (i.replied_at ? ' done' : '') + '" data-id="' + i.id + '"><div class="top"><span class="chip kind">' + KINDS[i.kind] + '</span>'
+      + (fresh(i) ? '<span class="chip new">New</span>' : '') + '<b>' + esc(i.tag || '') + '</b>' + (i.site ? '<span>on ' + esc(i.site) + '</span>' : '')
+      + '<span class="muted">' + dateOf(i.created_at) + ', ' + ago(i.created_at) + '</span></div>'
+      + (i.note ? '<q dir="auto">' + esc(i.note) + '</q>' : '<span class="muted">Nothing written.</span>')
+      + '<details><summary>Full details</summary><pre dir="auto">' + esc(i.body) + '</pre></details>'
+      + (i.reply_to ? '<div class="acts"><a class="btn" href="' + mail + '">Reply to ' + esc(i.reply_to) + '</a><button data-replied="' + (i.replied_at ? 0 : 1) + '">' + (i.replied_at ? 'Answered ✓ (undo)' : 'Mark answered') + '</button></div>' : '')
+      + '</div>';
+  }).join('') : '<p class="muted">Nothing here yet.</p>';
+  $('moreMsgs').hidden = list.length <= shown;
+  for (const b of $('msgs').querySelectorAll('button[data-replied]')) b.addEventListener('click', async () => {
+    b.disabled = true;
+    await fetch(location.origin + '/admin/api/inbox', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Admin': '1' },
+      body: JSON.stringify({ id: +b.closest('.msg').dataset.id, replied: b.dataset.replied === '1' }) });
+    load();
+  });
+}
+$('moreMsgs').addEventListener('click', () => { shown += 30; renderInbox(); });
+$('digestNow').addEventListener('click', async () => {
+  if (!confirm('Send the summary of everything new since the last one to your email now?')) return;
+  $('digestNow').disabled = true;
+  const r = await (await fetch(location.origin + '/admin/api/inbox', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Admin': '1' }, body: JSON.stringify({ digest: true }) })).json();
+  $('digestNow').disabled = false;
+  $('digestInfo').textContent = r.sent ? 'Summary sent (' + r.total + ' items).' : 'Nothing new since the last summary.';
+  if (r.sent) setTimeout(load, 1500);
+});
 
 function renderLanguages() {
   const rows = D.languages || [];

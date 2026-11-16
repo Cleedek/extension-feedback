@@ -11,15 +11,15 @@ import { LANG } from './language-strings.js';
 // in that order, each named in itself. Left out: Hebrew (Filip's decision), Arabic and Chinese varieties
 // (Arabic and Chinese cover their subtitles) and Nigerian Pidgin (hardly any written subtitles).
 export const MISSING = [
-  ['bn', 'বাংলা'], ['ur', 'اردو'], ['ru', 'Русский'], ['mr', 'मराठी'], ['te', 'తెలుగు'],
-  ['sw', 'Kiswahili'], ['ha', 'Hausa'], ['pa', 'ਪੰਜਾਬੀ'], ['ta', 'தமிழ்'], ['fa', 'فارسی'],
+  ['ur', 'اردو'], ['ru', 'Русский'], ['mr', 'मराठी'], ['te', 'తెలుగు'],
+  ['sw', 'Kiswahili'], ['ha', 'Hausa'], ['pa', 'ਪੰਜਾਬੀ'], ['ta', 'தமிழ்'],
   ['am', 'አማርኛ'], ['jv', 'Basa Jawa'], ['gu', 'ગુજરાતી'], ['kn', 'ಕನ್ನಡ'], ['yo', 'Yorùbá'],
 ];
 // Languages each extension already has, as the first part of a browser code. The page never preselects
 // these, nor Hebrew. Subtitle Overlay: lib/settings.js LANGUAGES (its interface has the same ones).
 export const HAVE = {
   'subtitle-overlay': ['vi', 'cs', 'en', 'sk', 'de', 'fr', 'es', 'it', 'pt', 'pl', 'hu', 'uk', 'nl', 'sv', 'da', 'no', 'nb', 'nn',
-    'fi', 'el', 'tr', 'ro', 'hr', 'zh', 'ja', 'ko', 'th', 'id', 'ms', 'tl', 'fil', 'hi', 'ar', 'he', 'iw'],
+    'fi', 'el', 'tr', 'ro', 'hr', 'zh', 'ja', 'ko', 'th', 'id', 'ms', 'tl', 'fil', 'hi', 'bn', 'ar', 'fa', 'prs', 'he', 'iw'],
 };
 // Where the email's "Install it again" leads.
 export const STORE = {

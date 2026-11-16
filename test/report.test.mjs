@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../src/index.js';
-import { saveReport, weekly, versionNum } from '../src/report.js';
+import { saveReport, versionNum } from '../src/report.js';
 import { data, setSite } from '../src/admin.js';
 import { localD1 } from './d1.mjs';
 
@@ -43,10 +43,13 @@ test('a report is saved through the Worker and the extension may read the answer
   assert.equal(row.site_subs, 0);
   assert.equal(row.version_num, 1000019);
   assert.equal(row.note, 'Nic se nestalo');
-  assert.equal(e.sent.length, 1, 'every new report is emailed');
-  assert.match(e.sent[0].subject, /Subtitle Overlay problem: .* on max\.com/);
-  assert.match(e.sent[0].text, /"Nic se nestalo"/);
-  assert.match(e.sent[0].text, /Subtitles from the site: no/);
+  assert.equal(e.sent.length, 0, 'no email right away');
+  const item = e.DB.raw.prepare('SELECT * FROM inbox').get();
+  assert.equal(item.kind, 'report');
+  assert.equal(item.site, 'max.com');
+  assert.equal(item.note, 'Nic se nestalo');
+  assert.match(item.subject, /Subtitle Overlay problem: .* on max\.com/);
+  assert.match(item.body, /Subtitles from the site: no/);
 });
 
 test('refuses page addresses, unknown problems and websites', async () => {
@@ -64,50 +67,16 @@ test('the same install, site, problem and day counts once', async () => {
   const r = report();
   assert.deepEqual(await saveReport(r, e, NOW), { ok: true, duplicate: false });
   assert.deepEqual(await saveReport(r, e, NOW), { ok: true, duplicate: true });
-  assert.equal(e.sent.length, 1, 'a duplicate sends no second email');
+  assert.equal(e.DB.raw.prepare('SELECT COUNT(*) AS n FROM inbox').get().n, 1, 'a duplicate adds nothing to the inbox');
   assert.equal(e.DB.raw.prepare('SELECT COUNT(*) AS n FROM reports').get().n, 1);
 });
 
-test('the 5th report on a site in a week emails once, a fix resets it', async () => {
-  const e = env();
-  const alerts = () => e.sent.filter((m) => /problem reports this week/.test(m.subject));
-  for (let i = 0; i < 4; i++) await saveReport(report(), e, NOW - i * DAY);
-  assert.equal(alerts().length, 0);
-  await saveReport(report(), e, NOW);
-  assert.equal(alerts().length, 1);
-  assert.match(alerts()[0].subject, /max\.com has 5 problem reports/);
-  await saveReport(report(), e, NOW);
-  assert.equal(alerts().length, 1, 'not again the same week');
-
-  // Fixed in 1.0.20: reports from 1.0.19 no longer count, newer ones do.
-  await setSite(e, { ext: 'subtitle-overlay', site: 'max.com', status: 'fixed', fixedVersion: '1.0.20' }, NOW);
-  for (let i = 0; i < 5; i++) await saveReport(report({ version: '1.0.19' }), e, NOW + DAY);
-  assert.equal(alerts().length, 1);
-  for (let i = 0; i < 5; i++) await saveReport(report({ version: '1.0.20' }), e, NOW + DAY);
-  assert.equal(alerts().length, 2);
-  assert.match(alerts()[1].text, /marked fixed in 1\.0\.20/);
-});
-
-test('ignored sites never email', async () => {
+test('ignored sites stay out of the inbox', async () => {
   const e = env();
   await setSite(e, { ext: 'subtitle-overlay', site: 'spam.example', status: 'ignored' }, NOW);
   for (let i = 0; i < 6; i++) await saveReport(report({ site: 'spam.example' }), e, NOW);
   assert.equal(e.sent.length, 0);
-});
-
-test('the Monday summary goes out only with 5 or more reports, and names new sites', async () => {
-  const e = env();
-  for (let i = 0; i < 4; i++) await saveReport(report({ site: 'disneyplus.com' }), e, NOW - 3 * DAY);
-  assert.deepEqual(await weekly(e, NOW), { sent: false, total: 4 });
-  await saveReport(report({ site: 'ivysilani.cz' }), e, NOW - DAY);
-  await saveReport(report({ site: 'disneyplus.com' }), e, NOW - 10 * DAY);
-  const res = await weekly(e, NOW);
-  assert.deepEqual(res, { sent: true, total: 5 });
-  const mail = e.sent.at(-1);
-  assert.match(mail.subject, /5 this week/);
-  assert.match(mail.text, /disneyplus\.com\s+4\s+\(\+3 vs last week/);
-  assert.match(mail.text, /ivysilani\.cz\s+1\s+\(new site/);
-  assert.match(mail.text, /feedback\.cleedek\.com\/admin/);
+  assert.equal(e.DB.raw.prepare('SELECT COUNT(*) AS n FROM inbox').get().n, 0);
 });
 
 test('the dashboard needs the password and returns counts per site', async () => {
