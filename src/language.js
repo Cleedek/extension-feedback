@@ -1,4 +1,6 @@
 // "My language was missing" on the page after removing an extension (bye.js), and what happens next.
+// Snap Translate asks the same about the language of the text in the picture ("It couldn't read text in
+// the language I need"): its free Quick translator reads only Vietnamese and English for now.
 // Each answer is kept (which language, plus an email only if they left one) so the dashboard shows which
 // languages people miss most. When Filip marks one released, everyone who left an email for it gets one
 // short email in the language they saw the page in, and their address is deleted.
@@ -24,22 +26,35 @@ export const HAVE = {
 // Where the email's "Install it again" leads.
 export const STORE = {
   'subtitle-overlay': 'https://chromewebstore.google.com/detail/subtitle-overlay/kfiihdconjdcclppmdhopeejkbmkkalo',
+  'snap-translate': 'https://chromewebstore.google.com/detail/snap-translate/pdahepnkecgdmkflhciplolgmbaaedhi',
+};
+// Snap Translate's chips: languages people often meet in pictures that Quick can't read yet
+// (vendor/tesseract has only Vietnamese and English). The AI translators read them all already.
+export const READ_MISSING = [
+  ['ja', '日本語'], ['zh', '中文'], ['ko', '한국어'], ['ru', 'Русский'],
+  ['uk', 'Українська'], ['th', 'ไทย'], ['ar', 'العربية'], ['hi', 'हिन्दी'],
+];
+// Per extension: the reason's key in the list (bye.js), its chips, whether the browser's own language is
+// preselected (yes for the interface language, no for the language in a picture, which is usually foreign),
+// and which texts in language-strings.js it uses for the reason, the card's title and the email's body.
+export const ASK = {
+  'subtitle-overlay': { reason: 'language', chips: MISSING, preselect: true, label: 'reason', title: 'promiseTitle', body: 'body' },
+  'snap-translate': { reason: 'readLang', chips: READ_MISSING, preselect: false, label: 'readReason', title: 'readPromiseTitle', body: 'bodyRead' },
 };
 export const OTHER = 'other';
 export const MAX_TYPED = 60;
 // Emails sent per click on the dashboard, to stay well under a Worker's limit on outgoing calls.
 // More waiting? The button says so and another click sends the next ones.
 const PER_CLICK = 40;
-const CODES = new Set(MISSING.map(([code]) => code));
 
 // A page language has this reason only when all its texts are translated.
-const KEYS = ['reason', 'which', 'other', 'otherPlaceholder', 'promiseTitle', 'promiseText', 'sentLang'];
-const MAIL_KEYS = ['subject', 'hello', 'body', 'cta', 'thanks', 'foot'];
+const KEYS = ['reason', 'readReason', 'which', 'other', 'otherPlaceholder', 'promiseTitle', 'readPromiseTitle', 'promiseText', 'sentLang'];
+const MAIL_KEYS = ['subject', 'hello', 'body', 'bodyRead', 'cta', 'thanks', 'foot'];
 export const langDone = (code) => !!LANG[code] && KEYS.every((k) => LANG[code][k]) && MAIL_KEYS.every((k) => LANG[code].mail?.[k]);
 
 // What was picked on the page: a chip, or "Another language" with what they typed. Null when nothing usable.
-export function pickedLanguage(data) {
-  if (CODES.has(data?.language)) return { key: data.language, typed: '' };
+export function pickedLanguage(data, ext) {
+  if ((ASK[ext]?.chips || []).some(([code]) => code === data?.language)) return { key: data.language, typed: '' };
   if (data?.language !== OTHER) return null;
   const typed = clean(data?.languageOther, MAX_TYPED).replace(/\s+/g, ' ');
   return typed ? { key: `${OTHER}:${typed.toLowerCase()}`, typed } : null;
@@ -73,7 +88,7 @@ export async function languageData(env, ext) {
     ).bind(ext),
     env.DB.prepare(`SELECT lang_key, version, released_at FROM languages WHERE ext = ?`).bind(ext),
   ]);
-  const native = Object.fromEntries(MISSING);
+  const native = Object.fromEntries(ASK[ext]?.chips || []);
   const rel = Object.fromEntries(released.results.map((r) => [r.lang_key, r]));
   return rows.results.map((r) => ({
     key: r.lang_key, name: englishName(r.lang_key, r.typed), native: native[r.lang_key] || '',
@@ -91,7 +106,7 @@ export function languageMail({ ext, key, typed, pageLang, version }) {
   const store = STORE[ext];
   return {
     subject: fill(m.subject),
-    text: [m.hello, '', fill(m.body), '', ...(store ? [`${m.cta}: ${store}`, ''] : []), m.thanks, 'Filip', '', '---', m.foot].join('\n'),
+    text: [m.hello, '', fill(m[ASK[ext]?.body || 'body']), '', ...(store ? [`${m.cta}: ${store}`, ''] : []), m.thanks, 'Filip', '', '---', m.foot].join('\n'),
   };
 }
 

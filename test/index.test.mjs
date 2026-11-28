@@ -143,8 +143,8 @@ test('an answer is emailed with the reason in the subject', async () => {
 
 test('a reason alone is enough, an email is passed on', async () => {
   const e = env();
-  await worker.fetch(byePost({ ext: 'snap-translate', reason: 'notNeeded', email: 'a@b.cz' }), e);
-  assert.equal(box(e)[0].subject, "[Uninstall] Snap Translate: doesn't need it anymore");
+  await worker.fetch(byePost({ ext: 'snap-translate', reason: 'oneTime', email: 'a@b.cz' }), e);
+  assert.equal(box(e)[0].subject, '[Uninstall] Snap Translate: only needed it once');
   assert.equal(box(e)[0].replyTo, 'a@b.cz');
 });
 
@@ -180,8 +180,8 @@ test('the follow-up field is sent only with its reason, worded per extension', a
 test('each extension shows only its own reasons and refuses the others', async () => {
   const page = async (ext, lang = 'cs') => (await worker.fetch(new Request(`${BYE}?ext=${ext}&lang=${lang}`), env())).text();
   assert.match(await page('edge-trim'), /Oříznulo to obrázek špatně/);
-  assert.doesNotMatch(await page('edge-trim'), /Špatně to rozpoznalo text/);
-  assert.match(await page('snap-translate'), /Špatně to rozpoznalo text/);
+  assert.doesNotMatch(await page('edge-trim'), /Špatně to přečetlo text/);
+  assert.match(await page('snap-translate'), /Špatně to přečetlo text/);
   assert.match(await page('subtitle-overlay'), /Titulky zakrývaly video/);
   // Edge Trim isn't translated into Polish, so its page stays English rather than half translated.
   assert.match(await page('edge-trim', 'pl'), /<html lang="en"/);
@@ -221,4 +221,41 @@ test('nothing is emailed right away when the database works', async () => {
   await worker.fetch(byePost(answer), e);
   assert.equal(e.sent.length, 0);
   assert.deepEqual(box(e).map((r) => [r.kind, r.tag, r.note]), [['feedback', 'problem', 'It broke'], ['uninstall', 'bug or stopped working', 'Padá to']]);
+});
+
+// ---------- Snap Translate's own follow-ups ----------
+test('Snap Translate asks which language it could not read, without preselecting the browser language', async () => {
+  const html = await (await worker.fetch(new Request(`${BYE}?ext=snap-translate&v=1.1.1&lang=cs`), env())).text();
+  assert.match(html, /Nepřečetlo to text v jazyce, který potřebuju/);
+  assert.match(html, /value="ja"><span lang="ja" dir="auto">日本語/);
+  assert.doesNotMatch(html, /value="ur"/, 'Subtitle Overlay chips stay out');
+  assert.match(html, /Napíšu ti, až ho to bude umět přečíst/);
+  assert.match(html, /"preselect":false/);
+  assert.match(html, /id="howTo" hidden/);
+  assert.match(html, /id="toolsExtra"/);
+  assert.match(html, /Weby, kde naposledy proběhl překlad obrázku/);
+  assert.doesNotMatch(html, /name="symptom"/, 'no "What happened?" for pictures');
+  assert.doesNotMatch(html, /id="siteExtra"/, 'the website goes in the recent-sites box instead');
+  const so = await (await worker.fetch(new Request(`${BYE}?ext=subtitle-overlay&lang=cs`), env())).text();
+  assert.match(so, /"preselect":true/);
+  assert.match(so, /name="symptom"/);
+  assert.doesNotMatch(so, /id="toolsExtra"|id="howTo"/);
+});
+
+test('Snap Translate answers carry the picked website, tool, language and how it was used', async () => {
+  const e = env();
+  const post = (body) => worker.fetch(byePost({ ext: 'snap-translate', version: '1.1.1', lang: 'cs', ...body }), e);
+  await post({ reason: 'site', site: 'pinterest.com', siteFrom: 'recent', siteAge: 30, usedWith: 'quick', pictures: 12, days: 3 });
+  await post({ reason: 'alternative', tool: 'lens', usedWith: 'gemini', pictures: 1, days: 0 });
+  await post({ reason: 'readLang', language: 'ja', email: 'k@example.com' });
+  await post({ reason: 'howTo', usedWith: 'nope', pictures: -4, tool: 'lens', language: 'ja' });
+  const [site, alt, read, how] = box(e);
+  assert.match(site.text, /Website: pinterest\.com \(picked from recent pictures, 30 min before removal\)/);
+  assert.match(site.text, /Used: Quick translator, 12 pictures translated, installed 3 days before/);
+  assert.match(alt.text, /Uses instead: Google Lens/);
+  assert.match(alt.text, /Used: Gemini translator, 1 picture translated, installed the same day/);
+  assert.match(read.text, /Reason: couldn't read text in the language they need \(Nepřečetlo to text v jazyce, který potřebuju\)/);
+  assert.match(read.text, /Language: Japanese \(ja\)/);
+  assert.equal(e.DB.raw.prepare("SELECT lang_key, ext FROM language_requests").get().ext, 'snap-translate');
+  assert.doesNotMatch(how.text, /Used:|Uses instead|Language:/);
 });

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import worker from '../src/index.js';
 import { STRINGS } from '../src/bye-strings.js';
 import { LANG } from '../src/language-strings.js';
-import { langDone, languageData, languageMail, releaseLanguage, MISSING } from '../src/language.js';
+import { langDone, languageData, languageMail, releaseLanguage, MISSING, READ_MISSING } from '../src/language.js';
 import { localD1 } from './d1.mjs';
 
 // What went to the inbox, shaped like the emails these tests used to read.
@@ -132,4 +132,16 @@ test('the dashboard route needs the password and the header', async () => {
   assert.equal((await call(auth)).status, 403);
   const ok = await call({ ...auth, 'X-Admin': '1' });
   assert.equal((await ok.json()).sent, 1);
+});
+
+test('Snap Translate: its own chips are accepted, Subtitle Overlay ones are not, and the email talks about reading', async () => {
+  const e = env();
+  await answer(e, { ext: 'snap-translate', reason: 'readLang', language: 'ko' });
+  await answer(e, { ext: 'snap-translate', reason: 'readLang', language: 'ur' });
+  assert.deepEqual(rows(e).map((r) => r.lang_key), ['ko']);
+  assert.ok(READ_MISSING.every(([code]) => code !== 'vi' && code !== 'en'));
+  const mail = languageMail({ ext: 'snap-translate', key: 'ja', pageLang: 'cs', version: '1.2.0' });
+  assert.match(mail.text, /jsem přidal čtení textu v jazyce: japonština\. Je ve verzi 1\.2\.0\./);
+  assert.match(mail.text, /snap-translate\/pdahepnkecgdmkflhciplolgmbaaedhi/);
+  assert.doesNotMatch(mail.text, /titulk/);
 });

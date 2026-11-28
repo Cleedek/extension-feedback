@@ -9,7 +9,7 @@ import { EXTENSIONS, EMAIL, clean } from './shared.js';
 import { STRINGS, SUBS, RTL, ALIASES } from './bye-strings.js';
 import { LANG } from './language-strings.js';
 import { keep } from './inbox.js';
-import { MISSING, HAVE, OTHER, MAX_TYPED, langDone, pickedLanguage, englishName, saveLanguage } from './language.js';
+import { ASK, HAVE, OTHER, MAX_TYPED, langDone, pickedLanguage, englishName, saveLanguage } from './language.js';
 
 // What each reason says in the email (in English), and which reasons each extension shows, in order.
 // The texts people see are in bye-strings.js under the same keys.
@@ -25,9 +25,13 @@ const REASONS = {
   badCrop: 'trimmed the picture wrong',
   imageSite: "doesn't work with their picture or site",
   oneTime: 'only needed it once',
-  ocr: 'recognized the text wrong',
+  ocr: 'misread the text (memes, handwriting, fancy fonts)',
   translation: "translation wasn't good enough",
-  aiSetup: 'AI translator setup too complicated',
+  aiSetup: "didn't want to deal with API keys or pay for AI",
+  readLang: "couldn't read text in the language they need",
+  onPicture: 'translation on the picture looked wrong or unreadable',
+  slowBug: 'slow, got stuck or stopped working',
+  howTo: "didn't know how to use it",
   subtitlesSync: "subtitles didn't show or were out of sync",
   subtitleTranslation: "subtitle translation wasn't good enough",
   covers: 'subtitles covered the video',
@@ -36,7 +40,8 @@ const REASONS = {
 };
 const LISTS = {
   'edge-trim': ['badCrop', 'imageSite', 'feature', 'bug', 'oneTime', 'alternative', 'other'],
-  'snap-translate': ['ocr', 'translation', 'aiSetup', 'site', 'bug', 'alternative', 'notNeeded', 'other'],
+  // howTo stays hidden unless the extension says no picture was translated since installing (see USE below).
+  'snap-translate': ['howTo', 'readLang', 'ocr', 'onPicture', 'translation', 'aiSetup', 'site', 'slowBug', 'alternative', 'oneTime', 'other'],
   'subtitle-overlay': ['site', 'subtitlesSync', 'subtitleTranslation', 'language', 'covers', 'slowVideo', 'bug', 'alternative', 'other'],
   '': ['expectations', 'bug', 'site', 'feature', 'slow', 'alternative', 'notNeeded', 'other'], // no extension in the address
 };
@@ -48,23 +53,37 @@ const FIELDS = {
 // Subtitle Overlay's "subtitles didn't show up or were out of sync" asks where and what happened, right under it:
 // one of the last websites with a video (the extension puts them after "#" in the address) or a typed one,
 // and one of these. What each says in the email; the texts people see are in SUBS (bye-strings.js).
+// Snap Translate's "doesn't work on a site" offers the last websites where a picture was translated the same
+// way, without "What happened?". hint = the line under the websites in SUBS, what = the word in the email.
 const SUBS_REASON = 'subtitlesSync';
+const RECENT = {
+  'subtitle-overlay': { reason: SUBS_REASON, hint: 'recentHint', what: 'videos' },
+  'snap-translate': { reason: 'site', hint: 'recentHintPictures', what: 'pictures' },
+};
+// Snap Translate's "I use something else" asks what, right under it. Google Lens is a name, the same everywhere;
+// the texts people see are in STRINGS[code].tools.
+const TOOLS_REASON = { 'snap-translate': 'alternative' };
+const TOOLS = { lens: 'Google Lens', aiChat: 'an AI chat app (ChatGPT, Gemini...)', other: 'another tool' };
+// What Snap Translate adds after "#": #use=quick~37~1732700000 (translator, pictures translated, when it was
+// installed in seconds; empty for installs from before the extension kept that). The page turns it into days. The page sends it with the answer, so the email says
+// whether they ever got a picture translated. Never sent before Send, like the websites.
+const USE = { 'snap-translate': { quick: 'Quick', gemini: 'Gemini', claude: 'Claude', local: 'Local AI', other: 'other API' } };
 const SYMPTOMS = {
   notShown: "didn't show up at all",
   outOfSync: 'showed, but out of sync',
   disappeared: 'showed, then disappeared',
   wrongLanguage: 'wrong language',
 };
-// "My language was missing" opens the language chips under it and the "I'll write to you" card by the email.
-// Its texts are in language-strings.js.
-const LANG_REASON = 'language';
-const subsDone = (code) => SUBS[code] && ['where', 'other', 'recentHint', 'what'].every((k) => SUBS[code][k])
+// "My language was missing" (Snap Translate: "It couldn't read text in the language I need") opens the language
+// chips under it and the "I'll write to you" card by the email. Which reason, chips and texts: ASK in language.js.
+const subsDone = (code) => SUBS[code] && ['where', 'other', 'recentHint', 'recentHintPictures', 'what'].every((k) => SUBS[code][k])
   && Object.keys(SYMPTOMS).every((k) => SUBS[code].symptoms?.[k]);
+const toolsDone = (code) => STRINGS[code].tools && ['which', 'aiChat', 'other'].every((k) => STRINGS[code].tools[k]);
 // A language counts for an extension only when every one of its texts is translated (Edge Trim has fewer languages).
 const LANGUAGES = Object.fromEntries(Object.entries(LISTS).map(([ext, list]) => [ext,
-  new Set(Object.keys(STRINGS).filter((code) => list.every((key) => key === LANG_REASON ? langDone(code)
+  new Set(Object.keys(STRINGS).filter((code) => list.every((key) => key === ASK[ext]?.reason ? langDone(code)
     : STRINGS[code].reasons[key] && (!FIELDS[key] || FIELDS[key].every((f, i) => i === 2 || STRINGS[code][f])))
-    && (!list.includes(SUBS_REASON) || subsDone(code))))]));
+    && (!RECENT[ext] || subsDone(code)) && (!TOOLS_REASON[ext] || toolsDone(code))))]));
 const MAX_MESSAGE = 2000;
 const MAX_SITE = 300;
 const VERSION = /^\d{1,5}(\.\d{1,5}){0,3}$/;
@@ -96,12 +115,15 @@ export function byePage(request) {
   const list = LISTS[ext];
   const lang = pickLanguage(url, request, LANGUAGES[ext]);
   const t = STRINGS[lang];
-  const fieldReason = list.find((key) => FIELDS[key]) || '';
+  const recentSet = RECENT[ext];
+  const fieldReason = list.find((key) => FIELDS[key] && key !== recentSet?.reason) || '';
   const nonce = crypto.randomUUID().replace(/-/g, '');
   // What the script needs, kept out of the markup. "<" is escaped so the text can't close the script tag.
-  const subsReason = list.includes(SUBS_REASON) ? SUBS_REASON : '';
-  const langReason = list.includes(LANG_REASON) ? LANG_REASON : '';
-  const data = JSON.stringify({ ext, version, lang, fieldReason, subsReason, langReason, have: HAVE[ext] || [], sending: t.sending, send: t.send, more: t.more, moreOther: t.moreOther, emailBad: t.emailBad })
+  const subsReason = recentSet?.reason || '';
+  const ask = ASK[ext];
+  const langReason = ask && list.includes(ask.reason) ? ask.reason : '';
+  const toolsReason = TOOLS_REASON[ext] || '';
+  const data = JSON.stringify({ ext, version, lang, fieldReason, subsReason, langReason, toolsReason, preselect: !!ask?.preselect, have: HAVE[ext] || [], sending: t.sending, send: t.send, more: t.more, moreOther: t.moreOther, emailBad: t.emailBad })
     .replace(/</g, '\\u003c');
 
   // "Doesn't work on a site" (or Edge Trim's picture-or-site reason) asks which one right under the choice.
@@ -122,17 +144,18 @@ export function byePage(request) {
             <div id="recentBox" class="recent" hidden>
               <p id="whereLabel" class="label">${escape(u.where)}</p>
               <div id="recent" class="sites" role="radiogroup" aria-labelledby="whereLabel"></div>
-              <p class="hint">${escape(u.recentHint)}</p>
+              <p class="hint">${escape(u[recentSet?.hint || 'recentHint'])}</p>
               <button id="otherSite" type="button" class="link">${escape(u.other)}</button>
             </div>
             <div id="typedBox" class="typed">
               <label id="typedLabel" for="subsSite" class="label">${escape(t.site)}</label>
               <input id="subsSite" type="text" dir="auto" inputmode="url" autocomplete="off" spellcheck="false" maxlength="${MAX_SITE}" placeholder="${escape(t.sitePlaceholder)}">
             </div>
+${subsReason !== SUBS_REASON ? '' : `
             <p id="whatLabel" class="label what">${escape(u.what)}</p>
             <div class="chips" role="radiogroup" aria-labelledby="whatLabel">${Object.keys(SYMPTOMS).map((k) => `
               <label class="chip"><input type="radio" name="symptom" value="${k}"><span>${escape(u.symptoms[k])}</span></label>`).join('')}
-            </div>
+            </div>`}
           </div>
         </div>`;
   // Which language, right under the reason: the chips (each in its own language and script), then
@@ -142,7 +165,7 @@ export function byePage(request) {
         <div id="langExtra" class="reason-extra" inert>
           <div class="reason-extra-inner">
             <p id="langLabel" class="label">${escape(L.which)}</p>
-            <div id="langChips" class="chips" role="radiogroup" aria-labelledby="langLabel">${MISSING.map(([code, native]) => `
+            <div id="langChips" class="chips" role="radiogroup" aria-labelledby="langLabel">${(ask?.chips || []).map(([code, native]) => `
               <label class="chip"><input type="radio" name="lang" value="${code}"><span lang="${code}" dir="auto">${escape(native)}</span></label>`).join('')}
               <label class="chip other"><input type="radio" name="lang" value="${OTHER}"><span>${escape(L.other)}</span></label>
             </div>
@@ -156,7 +179,7 @@ export function byePage(request) {
           <div id="promise" class="promise" hidden>
             <span class="promise-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 6-10 7L2 6"/></svg></span>
             <div class="promise-body">
-              <p class="promise-title">${escape(L.promiseTitle)}</p>
+              <p class="promise-title">${escape(L[ask?.title || 'promiseTitle'])}</p>
               <p class="promise-text">${escape(L.promiseText)}</p>
               <div class="field">
                 <label for="emailLang" class="label">${escape(t.email)}</label>
@@ -165,9 +188,23 @@ export function byePage(request) {
               </div>
             </div>
           </div>`;
-  const label = (key) => key === LANG_REASON ? L.reason : t.reasons[key];
+  // What they use instead, right under "I use something else" (Snap Translate).
+  const tl = t.tools;
+  const toolsField = !toolsReason ? '' : `
+        <div id="toolsExtra" class="reason-extra" inert>
+          <div class="reason-extra-inner">
+            <p id="toolsLabel" class="label">${escape(tl.which)}</p>
+            <div class="chips" role="radiogroup" aria-labelledby="toolsLabel">
+              <label class="chip"><input type="radio" name="tool" value="lens"><span dir="ltr">Google Lens</span></label>
+              <label class="chip"><input type="radio" name="tool" value="aiChat"><span>${escape(tl.aiChat)}</span></label>
+              <label class="chip"><input type="radio" name="tool" value="other"><span>${escape(tl.other)}</span></label>
+            </div>
+          </div>
+        </div>`;
+  const label = (key) => key === langReason ? L[ask.label] : t.reasons[key];
+  // "I didn't know how to use it" waits hidden; the page's script shows it first when no picture was translated.
   const reasons = list.map((key) => `
-        <label class="reason"><input type="radio" name="reason" value="${key}"><span class="dot" aria-hidden="true"></span><span>${escape(label(key))}</span></label>${key === fieldReason ? siteField : ''}${key === subsReason ? subsField : ''}${key === langReason ? langField : ''}`).join('');
+        <label class="reason"${key === 'howTo' ? ' id="howTo" hidden' : ''}><input type="radio" name="reason" value="${key}"><span class="dot" aria-hidden="true"></span><span>${escape(label(key))}</span></label>${key === fieldReason ? siteField : ''}${key === subsReason ? subsField : ''}${key === langReason ? langField : ''}${key === toolsReason ? toolsField : ''}`).join('');
 
   const html = `<!doctype html>
 <html lang="${lang}" dir="${RTL.has(lang) ? 'rtl' : 'ltr'}">
@@ -257,12 +294,20 @@ export async function byeAnswer(request, env) {
   const extension = EXTENSIONS[data?.ext];
   const reason = extension && LISTS[data.ext].includes(data?.reason) ? data.reason : '';
   const message = clean(data?.message, MAX_MESSAGE + 1);
-  const site = FIELDS[reason] || reason === SUBS_REASON ? clean(data?.site, MAX_SITE).replace(/\s+/g, ' ') : '';
-  // For the subtitles reason: picked from the recent websites (and how long before, in minutes) or typed.
-  const picked = reason === SUBS_REASON && site && data?.siteFrom === 'recent';
+  const recentSet = extension && RECENT[data.ext]?.reason === reason ? RECENT[data.ext] : null;
+  const site = FIELDS[reason] || recentSet ? clean(data?.site, MAX_SITE).replace(/\s+/g, ' ') : '';
+  // For the reason with recent websites: picked from them (and how long before, in minutes) or typed.
+  const picked = !!recentSet && site && data?.siteFrom === 'recent';
   const minutes = picked && Number.isInteger(data?.siteAge) && data.siteAge >= 0 && data.siteAge < 20000 ? data.siteAge : -1;
   const symptom = reason === SUBS_REASON && SYMPTOMS[data?.symptom] ? data.symptom : '';
-  const language = reason === LANG_REASON ? pickedLanguage(data) : null;
+  const langReason = extension && ASK[data.ext]?.reason === reason;
+  const language = langReason ? pickedLanguage(data, data.ext) : null;
+  const tool = extension && TOOLS_REASON[data.ext] === reason && TOOLS[data?.tool] ? data.tool : '';
+  // How they used it (Snap Translate): translator, pictures, days since installing. Odd values are left out.
+  const providers = extension ? USE[data.ext] : null;
+  const usedWith = providers && providers[data?.usedWith] ? data.usedWith : '';
+  const pictures = usedWith && Number.isInteger(data?.pictures) && data.pictures >= 0 && data.pictures < 1e7 ? data.pictures : -1;
+  const days = usedWith && Number.isInteger(data?.days) && data.days >= 0 && data.days < 1e4 ? data.days : -1;
   const email = clean(data?.email, 254);
   const version = VERSION.test(data?.version || '') ? data.version : '';
   const lang = STRINGS[data?.lang] ? data.lang : clean(data?.lang, 12).replace(/[^\w-]/g, '');
@@ -271,11 +316,13 @@ export async function byeAnswer(request, env) {
 
   const label = REASONS[reason];
   const text = [
-    `Reason: ${label} (${reason === LANG_REASON ? LANG.cs.reason : STRINGS.cs.reasons[reason]})`,
-    ...(site && FIELDS[reason] ? [`${FIELDS[reason][2]}: ${site}`] : []),
-    ...(site && reason === SUBS_REASON ? [`Website: ${site} (${picked ? `picked from recent videos${minutes >= 0 ? `, ${ago(minutes)} before removal` : ''}` : 'typed'})`] : []),
+    `Reason: ${label} (${langReason ? LANG.cs[ASK[data.ext].label] : STRINGS.cs.reasons[reason]})`,
+    ...(site && FIELDS[reason] && !recentSet ? [`${FIELDS[reason][2]}: ${site}`] : []),
+    ...(site && recentSet ? [`Website: ${site} (${picked ? `picked from recent ${recentSet.what}${minutes >= 0 ? `, ${ago(minutes)} before removal` : ''}` : 'typed'})`] : []),
     ...(symptom ? [`What happened: ${SYMPTOMS[symptom]} (${SUBS.cs.symptoms[symptom]})`] : []),
-    ...(reason === LANG_REASON ? [`Language: ${language ? englishName(language.key, language.typed) : 'not picked'}`] : []),
+    ...(langReason ? [`Language: ${language ? englishName(language.key, language.typed) : 'not picked'}`] : []),
+    ...(tool ? [`Uses instead: ${TOOLS[tool]}`] : []),
+    ...(usedWith ? [`Used: ${providers[usedWith]} translator${pictures >= 0 ? `, ${pictures} ${pictures === 1 ? 'picture' : 'pictures'} translated` : ''}${days >= 0 ? `, installed ${days === 0 ? 'the same day' : `${days} ${days === 1 ? 'day' : 'days'} before`}` : ''}`] : []),
     '',
     message || '(no text)',
     '',
@@ -459,6 +506,18 @@ const recent = (() => {
       .map((s) => ({ ...s, minutes: Math.max(0, s.minutes) }));
   } catch { return []; }
 })();
+// Snap Translate's #use=quick~37~1732700000: translator, pictures translated, when it was installed (seconds, may be empty).
+const use = (() => {
+  try {
+    const [usedWith, pics, since] = (new URLSearchParams(location.hash.slice(1)).get('use') || '').split('~');
+    if (!/^[a-z]{1,12}$/.test(usedWith || '')) return null;
+    const pictures = /^\\d{1,7}$/.test(pics || '') ? Number(pics) : undefined;
+    const days = /^\\d{9,11}$/.test(since || '') ? Math.max(0, Math.floor((Date.now() / 1000 - Number(since)) / 86400)) : undefined;
+    return { usedWith, pictures, days: days < 1e4 ? days : undefined };
+  } catch { return null; }
+})();
+// Nothing translated since installing: "I didn't know how to use it" goes first.
+if (use && use.pictures === 0 && use.days !== undefined && $('howTo')) $('howTo').hidden = false;
 const when = (minutes) => {
   const rtf = new Intl.RelativeTimeFormat(PAGE.lang, { numeric: 'auto', style: 'short' });
   if (minutes < 1) return rtf.format(0, 'minute');
@@ -502,7 +561,7 @@ if (langChips) {
   const have = new Set(PAGE.have);
   const mine = (navigator.languages?.length ? navigator.languages : [navigator.language || ''])
     .map((tag) => String(tag).toLowerCase().split(/[-_]/)[0]).find((code) => /^[a-z]{2,3}$/.test(code) && !have.has(code));
-  if (mine) {
+  if (mine && PAGE.preselect) {
     const chip = langChips.querySelector('input[value="' + mine + '"]');
     if (chip) {
       chip.checked = true;
@@ -551,6 +610,12 @@ form.addEventListener('change', (event) => {
     langBox.inert = !onLang;
     $('promise').hidden = !onLang;
     $('emailField').hidden = onLang;
+  }
+  const onTools = event.target.value === PAGE.toolsReason;
+  const tools = $('toolsExtra');
+  if (tools) {
+    tools.classList.toggle('open', onTools);
+    tools.inert = !onTools;
   }
   $('moreLabel').textContent = other ? PAGE.moreOther : PAGE.more;
   send.disabled = false;
@@ -620,6 +685,7 @@ async function submit() {
       body: JSON.stringify({
         ext: PAGE.ext, version: PAGE.version, lang: PAGE.lang,
         reason: form.elements.reason.value, site: siteAnswer(), message: message.value, email: address, ...subsAnswer(), ...langAnswer(),
+        ...(PAGE.toolsReason && form.elements.reason.value === PAGE.toolsReason ? { tool: form.elements.tool?.value || '' } : {}), ...(use || {}),
       }),
     });
     if (!res.ok) throw new Error(res.status);
