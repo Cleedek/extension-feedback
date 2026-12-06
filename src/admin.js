@@ -332,10 +332,24 @@ function renderInbox() {
       + '<span class="muted">' + dateOf(i.created_at) + ', ' + ago(i.created_at) + '</span></div>'
       + (i.note ? '<q dir="auto">' + esc(i.note) + '</q>' : '<span class="muted">Nothing written.</span>')
       + '<details><summary>Full details</summary><pre dir="auto">' + esc(i.body) + '</pre></details>'
-      + (i.reply_to ? '<div class="acts"><a class="btn" href="' + mail + '">Reply to ' + esc(i.reply_to) + '</a><button data-replied="' + (i.replied_at ? 0 : 1) + '">' + (i.replied_at ? 'Answered ✓ (undo)' : 'Mark answered') + '</button></div>' : '')
+      + (i.reply_to ? '<div class="acts"><a class="btn" href="' + mail + '">Reply to ' + esc(i.reply_to) + '</a><button data-copy="' + esc(i.reply_to) + '">Copy email</button><button data-replied="' + (i.replied_at ? 0 : 1) + '">' + (i.replied_at ? 'Answered ✓ (undo)' : 'Mark answered') + '</button></div>' : '')
       + '</div>';
   }).join('') : '<p class="muted">Nothing here yet.</p>';
   $('moreMsgs').hidden = list.length <= shown;
+  // Copies just the address, as plain text, for pasting into any mail app.
+  for (const b of $('msgs').querySelectorAll('button[data-copy]')) b.addEventListener('click', async () => {
+    let ok = false;
+    try { await navigator.clipboard.writeText(b.dataset.copy); ok = true; }
+    catch { // Some browsers refuse the clipboard API: copy from a hidden field instead.
+      const t = document.createElement('textarea');
+      t.value = b.dataset.copy; t.style.position = 'fixed'; t.style.opacity = '0';
+      document.body.append(t); t.select();
+      try { ok = document.execCommand('copy'); } catch {}
+      t.remove();
+    }
+    b.textContent = ok ? 'Copied ✓' : 'Could not copy';
+    setTimeout(() => { b.textContent = 'Copy email'; }, 1500);
+  });
   for (const b of $('msgs').querySelectorAll('button[data-replied]')) b.addEventListener('click', async () => {
     b.disabled = true;
     await fetch(location.origin + '/admin/api/inbox', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Admin': '1' },

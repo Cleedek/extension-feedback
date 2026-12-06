@@ -335,7 +335,7 @@ export async function byeAnswer(request, env) {
   try {
     await keep(env, {
       kind: 'uninstall', ext: data.ext, tag: label, site, note: message,
-      subject: `[Uninstall] ${extension}${version ? ` ${version}` : ''}: ${label}`, body: text, replyTo: email,
+      subject: `[Uninstall] ${extension}${version ? ` ${version}` : ''}: ${label}`, body: text, replyTo: email, waits: !langReason,
     });
   } catch (error) {
     console.error('save failed', error?.message); // the error only, never the answer

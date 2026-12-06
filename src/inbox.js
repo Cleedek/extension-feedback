@@ -17,15 +17,24 @@ export const DASHBOARD = 'https://feedback.cleedek.com/admin';
 
 // Saves one item. If the database fails, falls back to the old way (an email right away) so nothing is lost.
 // Throws only when both fail, so the caller can tell the person to try again.
-export async function keep(env, { kind, ext, tag = '', site = '', note = '', subject, body, replyTo = '' }, now = Date.now()) {
+// Someone who left an address waits for an answer, so that one is also emailed right away (Reply in the mail
+// app goes straight to them) and still shows in the summary and on the dashboard. waits = false skips that
+// (the goodbye page's "My language was missing", whose address is only for the release email).
+export async function keep(env, { kind, ext, tag = '', site = '', note = '', subject, body, replyTo = '', waits = true }, now = Date.now()) {
+  const mail = { to: env.TO, from: env.FROM, subject, text: body, ...(replyTo ? { replyTo } : {}) };
   try {
     await env.DB.prepare(
       `INSERT INTO inbox (created_at, kind, ext, tag, site, note, subject, body, reply_to) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).bind(now, kind, ext, tag || null, site || null, note || null, subject, body, replyTo || null).run();
   } catch (error) {
     console.error('inbox save failed, emailing instead', error?.message);
-    await env.EMAIL.send({ to: env.TO, from: env.FROM, subject, text: body, ...(replyTo ? { replyTo } : {}) });
+    await env.EMAIL.send(mail);
+    return;
   }
+  if (!replyTo || !waits) return;
+  // Saved already, so a failed send only loses the early heads-up, not the message: the person still gets thanks.
+  try { await env.EMAIL.send({ ...mail, text: `${body}\n\nAnswered? Mark it on the dashboard: ${DASHBOARD}` }); }
+  catch (error) { console.error('reply heads-up failed', error?.message); }
 }
 
 const getMeta = async (env, key) => (await env.DB.prepare('SELECT value FROM meta WHERE key = ?').bind(key).first())?.value;

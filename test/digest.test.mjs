@@ -36,6 +36,8 @@ test('the first summary covers the last 3 days and groups everything', async () 
   await report(e, 'ivysilani.cz', NOW - DAY, { note: 'Žádné titulky' });
   await saveLanguage(e, { ext: 'subtitle-overlay', picked: { key: 'ur', typed: '' }, pageLang: 'en', email: '', version: '1.0.19' }, NOW - DAY);
   await msg(e, NOW - 10 * DAY, { note: 'old one, from before' });
+  assert.equal(e.sent.length, 1, 'the one with a reply address was emailed right away');
+  e.sent.length = 0;
 
   const r = await digest(e, NOW);
   assert.deepEqual(r, { sent: true, total: 11 });
@@ -114,7 +116,9 @@ test('long lists are cut, with a pointer to the dashboard', async () => {
 
 test('the dashboard shows the inbox, marks answered and can send the summary now', async () => {
   const e = env();
-  await msg(e, NOW - DAY, { replyTo: 'fan@example.com' });
+  // Date.now(): "send the summary now" looks back from the real time, not NOW.
+  await msg(e, Date.now() - DAY, { replyTo: 'fan@example.com' });
+  e.sent.length = 0;
   const auth = { Authorization: 'Basic ' + btoa('x:secret-pass') };
   const data = await (await worker.fetch(new Request('https://feedback.cleedek.com/admin/api/data?ext=edge-trim', { headers: auth }), e)).json();
   assert.equal(data.inbox.length, 1);

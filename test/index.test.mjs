@@ -259,3 +259,30 @@ test('Snap Translate answers carry the picked website, tool, language and how it
   assert.equal(e.DB.raw.prepare("SELECT lang_key, ext FROM language_requests").get().ext, 'snap-translate');
   assert.doesNotMatch(how.text, /Used:|Uses instead|Language:/);
 });
+
+test('a message with a reply address is also emailed right away, so it can be answered in time', async () => {
+  const e = env();
+  await worker.fetch(post({ ...good, email: 'fan@example.com' }), e);
+  await worker.fetch(byePost({ ...answer, email: 'gone@example.com' }), e);
+  assert.equal(box(e).length, 2, 'still kept for the summary and the dashboard');
+  assert.deepEqual(e.sent.map((m) => [m.subject, m.replyTo, m.to]), [
+    ['Edge Trim: problem', 'fan@example.com', 'owner@example.com'],
+    ['[Uninstall] Edge Trim 1.2.0: bug or stopped working', 'gone@example.com', 'owner@example.com'],
+  ]);
+  assert.match(e.sent[0].text, /It broke[\s\S]*Reply to: fan@example\.com[\s\S]*Mark it on the dashboard: https:\/\/feedback\.cleedek\.com\/admin/);
+});
+
+test('no early email for an address that only waits for a language release', async () => {
+  const e = env();
+  await worker.fetch(byePost({ ext: 'snap-translate', version: '1.1.1', lang: 'cs', reason: 'readLang', language: 'ja', email: 'k@example.com' }), e);
+  assert.equal(box(e).length, 1);
+  assert.equal(e.sent.length, 0);
+});
+
+test('if the early email fails, the message is still kept and the person still gets thanks', async () => {
+  const e = env();
+  e.EMAIL.send = async () => { throw new Error('mail down'); };
+  const res = await worker.fetch(post({ ...good, email: 'fan@example.com' }), e);
+  assert.equal(res.status, 200);
+  assert.equal(box(e).length, 1);
+});
