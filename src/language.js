@@ -12,8 +12,9 @@ import { LANG } from './language-strings.js';
 // The chips: the most spoken languages (Ethnologue 2026, all speakers) that Subtitle Overlay doesn't have yet,
 // in that order, each named in itself. Left out: Hebrew (Filip's decision), Arabic and Chinese varieties
 // (Arabic and Chinese cover their subtitles) and Nigerian Pidgin (hardly any written subtitles).
+// Russian left the list with 1.2.1, which has it.
 export const MISSING = [
-  ['ur', 'اردو'], ['ru', 'Русский'], ['mr', 'मराठी'], ['te', 'తెలుగు'],
+  ['ur', 'اردو'], ['mr', 'मराठी'], ['te', 'తెలుగు'],
   ['sw', 'Kiswahili'], ['ha', 'Hausa'], ['pa', 'ਪੰਜਾਬੀ'], ['ta', 'தமிழ்'],
   ['am', 'አማርኛ'], ['jv', 'Basa Jawa'], ['gu', 'ગુજરાતી'], ['kn', 'ಕನ್ನಡ'], ['yo', 'Yorùbá'],
 ];
@@ -21,7 +22,8 @@ export const MISSING = [
 // these, nor Hebrew. Subtitle Overlay: lib/settings.js LANGUAGES (its interface has the same ones).
 export const HAVE = {
   'subtitle-overlay': ['vi', 'cs', 'en', 'sk', 'de', 'fr', 'es', 'it', 'pt', 'pl', 'hu', 'uk', 'nl', 'sv', 'da', 'no', 'nb', 'nn',
-    'fi', 'el', 'tr', 'ro', 'hr', 'zh', 'ja', 'ko', 'th', 'id', 'ms', 'tl', 'fil', 'hi', 'bn', 'ar', 'fa', 'prs', 'he', 'iw'],
+    'fi', 'el', 'tr', 'ro', 'hr', 'zh', 'ja', 'ko', 'th', 'id', 'ms', 'tl', 'fil', 'hi', 'bn', 'ar', 'fa', 'prs', 'he', 'iw',
+    'ru', 'bg', 'sr', 'ca', 'sl', 'lt', 'lv', 'et'],
 };
 // Where the email's "Install it again" leads.
 export const STORE = {

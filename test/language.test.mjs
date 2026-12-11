@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import worker from '../src/index.js';
 import { STRINGS } from '../src/bye-strings.js';
 import { LANG } from '../src/language-strings.js';
-import { langDone, languageData, languageMail, releaseLanguage, MISSING, READ_MISSING } from '../src/language.js';
+import { langDone, languageData, languageMail, releaseLanguage, MISSING, READ_MISSING, HAVE } from '../src/language.js';
 import { localD1 } from './d1.mjs';
 
 // What went to the inbox, shaped like the emails these tests used to read.
@@ -31,7 +31,11 @@ test('every page language has all the language texts', () => {
 
 test('Hebrew is never offered as a chip', () => {
   assert.ok(!MISSING.some(([code]) => code === 'he' || code === 'iw'));
-  assert.equal(MISSING.length, 13);
+  assert.equal(MISSING.length, 12);
+});
+
+test('languages Subtitle Overlay already has are never offered as a chip', () => {
+  assert.ok(!MISSING.some(([code]) => HAVE['subtitle-overlay'].includes(code)));
 });
 
 test('Subtitle Overlay shows the reason and the chips, still in Czech; other extensions do not', async () => {
