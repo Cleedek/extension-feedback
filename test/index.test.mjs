@@ -168,7 +168,8 @@ test('the answer is refused from other sites or with bad fields', async () => {
 test('the follow-up field is sent only with its reason, worded per extension', async () => {
   const e = env();
   await worker.fetch(byePost({ ...answer, ext: 'subtitle-overlay', reason: 'site', site: '  youtube.com/watch ' }), e);
-  assert.match(box(e)[0].text, /Website: youtube\.com\/watch\n/);
+  // Subtitle Overlay's "doesn't work on a site" offers the recent websites too, so it says how the site came.
+  assert.match(box(e)[0].text, /Website: youtube\.com\/watch \(typed\)\n/);
   const e2 = env();
   await worker.fetch(byePost({ ...answer, ext: 'edge-trim', reason: 'imageSite', site: 'logo.png' }), e2);
   assert.match(box(e2)[0].text, /Picture or website: logo\.png/);
@@ -285,4 +286,47 @@ test('if the early email fails, the message is still kept and the person still g
   const res = await worker.fetch(post({ ...good, email: 'fan@example.com' }), e);
   assert.equal(res.status, 200);
   assert.equal(box(e).length, 1);
+});
+
+test('follow-up chips: only the reason own keys, one unless several are allowed, the few words only with their chip', async () => {
+  const e = env();
+  await worker.fetch(byePost({ ...answer, ext: 'subtitle-overlay', reason: 'subtitleTranslation', ask: ['caps', 'names', 'caps', 'bogus'] }), e);
+  assert.match(box(e)[0].text, /What was wrong\? Strange capital letters, Names and titles\n/);
+  const e2 = env();
+  await worker.fetch(byePost({ ...answer, ext: 'subtitle-overlay', reason: 'alternative', ask: ['otherExt', 'youtube'], askText: '  Lingo   Pal ' }), e2);
+  assert.match(box(e2)[0].text, /Which one\? Another extension \("Lingo Pal"\)\n/);
+  const e3 = env();
+  await worker.fetch(byePost({ ...answer, ext: 'subtitle-overlay', reason: 'alternative', ask: ['languageReactor'], askText: 'sneaky' }), e3);
+  assert.match(box(e3)[0].text, /Which one\? Language Reactor\n/);
+  assert.doesNotMatch(box(e3)[0].text, /sneaky/);
+  const e4 = env();
+  await worker.fetch(byePost({ ...answer, ext: 'edge-trim', reason: 'oneTime', ask: ['trying'] }), e4);
+  assert.doesNotMatch(box(e4)[0].text, /What fits best/);
+});
+
+test('a website reason with an email says the person wants to hear when it works there', async () => {
+  const e = env();
+  await worker.fetch(byePost({ ...answer, ext: 'subtitle-overlay', reason: 'subtitlesSync', site: 'youtube.com', siteFrom: 'recent', siteAge: 3, symptom: 'notShown', email: 'a@b.cz' }), e);
+  assert.match(box(e)[0].text, /Reply to: a@b\.cz \(asked to hear once it works on that website\)/);
+  assert.equal(e.sent.length, 1); // emailed right away, like any message with an address
+});
+
+test('every language of the goodbye page has the follow-up texts, so nobody falls back to English', async () => {
+  const { STRINGS } = await import('../src/bye-strings.js');
+  const { ASK_STRINGS } = await import('../src/ask-strings.js');
+  const shape = (o) => JSON.stringify(Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v === 'object' ? Object.keys(v).sort() : typeof v]).sort()));
+  for (const code of Object.keys(STRINGS)) {
+    assert.ok(ASK_STRINGS[code], `ask-strings.js has no ${code}`);
+    assert.equal(shape(ASK_STRINGS[code]), shape(ASK_STRINGS.en), `${code} differs from en`);
+  }
+});
+
+test('the page shows the chips under their reasons and moves nothing for extensions without them', async () => {
+  const html = await (await worker.fetch(new Request(`${BYE}?ext=subtitle-overlay&lang=cs`), env())).text();
+  assert.match(html, /id="ask-subtitleTranslation"/);
+  assert.match(html, /Divná velká písmena/);
+  assert.match(html, /type="checkbox" name="ask-bug"/);
+  assert.match(html, /type="radio" name="ask-alternative" value="languageReactor"><span dir="ltr">Language Reactor/);
+  assert.match(html, /id="askText-alternative"/);
+  assert.match(html, /"subsReasons":\["site","subtitlesSync"\]/);
 });

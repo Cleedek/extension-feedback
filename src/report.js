@@ -2,7 +2,7 @@
 // Each new report also goes to the inbox (inbox.js), so it shows in the summary email
 // every 3 days, where busy sites (5+ reports) are pointed out. No email right away.
 
-import { EXTENSIONS, clean } from './shared.js';
+import { EXTENSIONS, EMAIL, clean } from './shared.js';
 import { keep, DASHBOARD } from './inbox.js';
 
 export const PROBLEMS = {
@@ -10,6 +10,23 @@ export const PROBLEMS = {
   bad_translation: 'Translation is wrong',
   timing: 'Subtitles are out of sync',
   other: 'Something else',
+};
+// "Does the player have a CC or Subtitles button?", asked when subtitles don't show (content.js in Subtitle Overlay).
+// It tells our bug (on) apart from a video without subtitles (none) or with them painted into the picture (burned).
+export const CC = {
+  on: 'yes, and they are on',
+  wontTurnOn: "yes, but they won't turn on",
+  none: 'no, the video has no subtitles',
+  burned: 'the subtitles are in the picture',
+  unknown: "doesn't know",
+};
+// What exactly, for the other problems: a few chips, several may be picked. What each says in the email.
+export const DETAILS = {
+  bad_translation: { wrongLanguage: 'a different language', nonsense: "doesn't make sense", caps: 'strange capital letters',
+    terms: 'technical terms', names: 'names and titles', missing: 'parts missing' },
+  timing: { late: 'they come late', early: 'they come early', drift: 'they drift apart over time', gone: 'they vanish and come back' },
+  other: { vanish: 'subtitles disappear', inTheWay: 'they get in the way', slow: 'it slows the video down',
+    switches: 'the language switches', elsewhere: 'something else' },
 };
 const SITE = /^(?=.{3,253}$)[a-z0-9-]+(\.[a-z0-9-]+)+$/;
 
@@ -29,20 +46,26 @@ export async function saveReport(data, env, now = Date.now()) {
   if (!ext || !problem || !SITE.test(site) || !/^[a-f0-9]{16,64}$/.test(dedupe)) return { error: 'fields' };
 
   const version = clean(data?.version, 20);
+  const cc = problem === 'no_subs' && CC[data?.cc] ? data.cc : null;
+  const allowed = DETAILS[problem] || {};
+  const details = [...new Set(Array.isArray(data?.details) ? data.details : [])].filter((k) => typeof k === 'string' && allowed[k]).join(',') || null;
+  // The extension checks the address before sending; one that still looks wrong is dropped, not the report.
+  const typed = clean(data?.email, 254);
+  const email = EMAIL.test(typed) ? typed : '';
   const res = await env.DB.prepare(
-    `INSERT OR IGNORE INTO reports (created_at, ext, site, problem, video, site_subs, version, version_num, browser, os, ui_lang, translate_to, note, dedupe)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT OR IGNORE INTO reports (created_at, ext, site, problem, video, site_subs, version, version_num, browser, os, ui_lang, translate_to, note, cc, details, dedupe)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).bind(now, ext, site, problem, bit(data?.checks?.video), bit(data?.checks?.siteSubs), version, versionNum(version),
     clean(data?.browser, 60), clean(data?.os, 30), clean(data?.lang, 12), clean(data?.translateTo, 12),
-    clean(data?.note, 1000) || null, dedupe).run();
+    clean(data?.note, 1000) || null, cc, details, dedupe).run();
   const added = (res?.meta?.changes ?? 1) > 0;
-  if (added) await inboxReport(env, { ext, site, problem, version, data }, now);
+  if (added) await inboxReport(env, { ext, site, problem, version, data, cc, details, email }, now);
   return { ok: true, duplicate: !added };
 }
 
 const yesNo = (v) => (v === true ? 'yes' : v === false ? 'no' : 'unknown');
 
-async function inboxReport(env, { ext, site, problem, version, data }, now) {
+async function inboxReport(env, { ext, site, problem, version, data, cc, details, email }, now) {
   const marked = await env.DB.prepare('SELECT status FROM sites WHERE ext = ? AND site = ?').bind(ext, site).first();
   if (marked?.status === 'ignored') return;
   const note = clean(data?.note, 1000);
@@ -56,12 +79,14 @@ async function inboxReport(env, { ext, site, problem, version, data }, now) {
     `Problem: ${PROBLEMS[problem]}`,
     `Video found: ${yesNo(data?.checks?.video)}`,
     `Subtitles from the site: ${yesNo(data?.checks?.siteSubs)}`,
+    ...(cc ? [`Player has a CC button: ${CC[cc]}`] : []),
+    ...(details ? [`What exactly: ${details.split(',').map((k) => DETAILS[problem][k]).join(', ')}`] : []),
     ...tech,
     '',
-    'Sent from the problem report inside the extension. There is no email address to reply to.',
+    email ? `Wants to hear when it's fixed: ${email}` : 'Sent from the problem report inside the extension. There is no email address to reply to.',
     `Dashboard: ${DASHBOARD}#${encodeURIComponent(site)}`,
   ].join('\n');
   try {
-    await keep(env, { kind: 'report', ext, tag: PROBLEMS[problem], site, note, subject: `${EXTENSIONS[ext]} problem: ${PROBLEMS[problem]} on ${site}`, body }, now);
+    await keep(env, { kind: 'report', ext, tag: PROBLEMS[problem], site, note, subject: `${EXTENSIONS[ext]} problem: ${PROBLEMS[problem]} on ${site}`, body, replyTo: email }, now);
   } catch (error) { console.error('report inbox failed', error?.message); }
 }

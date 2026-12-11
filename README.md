@@ -7,8 +7,8 @@ A Cloudflare Worker at `feedback.cleedek.com`. Plain JavaScript, no build step, 
 ## What it does
 
 - **`/`** takes a message from the feedback form in an extension's popup.
-- **`/report`** takes a problem report: only a website's name and a few yes/no checks, never the page or the video.
-- **`/bye`** is the page Chrome opens after someone removes one of the extensions (`chrome.runtime.setUninstallURL`). It asks why, with reasons tailored to each extension, in 33 languages. The extension can add recent websites and a little about how it was used after `#` in the address. The browser never sends that part to a server: the page shows it, and nothing leaves the computer until the person presses Send.
+- **`/report`** takes a problem report: only a website's name, a few yes/no checks and the answers clicked in the form (whether the player has a CC button, what exactly went wrong), never the page or the video. An email comes along only when the person asks to hear back, and goes to the inbox, not to the report counts.
+- **`/bye`** is the page Chrome opens after someone removes one of the extensions (`chrome.runtime.setUninstallURL`). It asks why, with reasons tailored to each extension and a short follow-up question with a few choices under most of them (`ASKS` in `src/bye.js`, texts in `src/ask-strings.js`), in 33 languages. The extension can add recent websites and a little about how it was used after `#` in the address. The browser never sends that part to a server: the page shows it, and nothing leaves the computer until the person presses Send.
 - **`/admin`** is a password-protected dashboard for reading everything.
 
 Everything goes to one inbox. Filip gets a summary email every 3 days, only when something new arrived. Inbox items are deleted after 180 days. An email address is kept only when someone leaves one, and for "My language was missing" it is deleted after the one promised email is sent.
@@ -35,7 +35,7 @@ The receiving address (`TO`) and the dashboard password (`ADMIN_PASSWORD`) are C
 
 ## Translations
 
-The texts people see are in `src/bye-strings.js` and `src/language-strings.js`, written by Claude and not yet checked by native speakers. Corrections are welcome.
+The texts people see are in `src/bye-strings.js`, `src/ask-strings.js` and `src/language-strings.js`, written by Claude and not yet checked by native speakers. Corrections are welcome.
 
 ## License
 

@@ -4,7 +4,7 @@
 // Behind a password (env.ADMIN_PASSWORD), asked by the browser itself.
 
 import { EXTENSIONS, clean } from './shared.js';
-import { PROBLEMS, versionNum } from './report.js';
+import { PROBLEMS, CC, DETAILS, versionNum } from './report.js';
 import { languageData, releaseLanguage } from './language.js';
 import { digest, lastDigest, DIGEST_EVERY } from './inbox.js';
 
@@ -85,7 +85,7 @@ export async function data(env, extParam, now = Date.now()) {
        FROM reports WHERE ext = ?1 AND created_at >= ?2 GROUP BY site, problem, w`,
     ).bind(ext, start, WEEK),
     env.DB.prepare(
-      `SELECT created_at, site, problem, video, site_subs, version, browser, os, ui_lang, translate_to, note
+      `SELECT created_at, site, problem, video, site_subs, version, browser, os, ui_lang, translate_to, note, cc, details
        FROM reports WHERE ext = ? ORDER BY created_at DESC LIMIT 100`,
     ).bind(ext),
     env.DB.prepare(`SELECT site, status, fixed_version, fixed_at, note FROM sites WHERE ext = ?`).bind(ext),
@@ -97,7 +97,7 @@ export async function data(env, extParam, now = Date.now()) {
   ).bind(ext).all();
   const digestAt = await lastDigest(env);
   return {
-    ext, extensions: EXTENSIONS, problems: PROBLEMS, now, languages, weeks: WEEKS, start, week: WEEK,
+    ext, extensions: EXTENSIONS, problems: PROBLEMS, cc: CC, details: DETAILS, now, languages, weeks: WEEKS, start, week: WEEK,
     inbox, digestAt, nextDigest: digestAt ? digestAt + DIGEST_EVERY : null,
     sites: sites.results, weekly: weekly.results, recent: recent.results, decided: decided.results,
     latestVersion: latest.results[0]?.version || '',
@@ -473,6 +473,7 @@ function renderDetail() {
     + '<div class="detail"><div style="display:grid;gap:12px;min-width:0">'
     + '<div class="bars">' + Object.entries(D.problems).map(([k, v]) => '<div class="bar"><span>' + esc(v) + '</span><i style="width:' + ((byProblem[k] || 0) / maxP * 100) + '%;background:' + COLORS[k] + '"></i><b>' + (byProblem[k] || 0) + '</b></div>').join('') + '</div>'
     + '<p class="muted" style="margin:0">' + s.total + ' reports in all. The extension saw no video in ' + (s.no_video || 0) + ', and no subtitles came from the site in ' + (s.no_site_subs || 0) + '.</p>'
+    + ccTally(reps)
     + '<form class="form" id="siteForm"><label>Fixed in <input name="version" placeholder="1.0.20" value="' + esc(d.fixed_version || D.latestVersion) + '"></label>'
     + '<input name="note" placeholder="Note for yourself (optional)" value="' + esc(d.note || '') + '">'
     + '<button class="primary" name="act" value="fixed">Mark fixed</button><button name="act" value="ignored">Ignore</button>' + (d.status !== 'open' ? '<button name="act" value="open">Reopen</button>' : '') + '</form>'
@@ -490,9 +491,19 @@ function renderDetail() {
   });
 }
 
+// "Does the player have a CC button?" over the site's recent reports: "yes, and they are on" points at our bug.
+function ccTally(reps) {
+  const n = {};
+  for (const r of reps) if (r.cc) n[r.cc] = (n[r.cc] || 0) + 1;
+  const parts = Object.keys(D.cc).filter((k) => n[k]).map((k) => esc(D.cc[k]) + ': <b>' + n[k] + '</b>');
+  return parts.length ? '<p class="muted" style="margin:0">CC button (recent reports): ' + parts.join(' · ') + '</p>' : '';
+}
+
 function repHtml(r, showSite) {
   const checks = [r.video === 1 ? 'video seen' : r.video === 0 ? 'no video' : '', r.site_subs === 1 ? 'site subtitles came' : r.site_subs === 0 ? 'no site subtitles' : ''].filter(Boolean).join(', ');
   return '<div class="rep"><div><b>' + esc(D.problems[r.problem] || r.problem) + '</b>' + (showSite ? ' on <b>' + esc(r.site) + '</b>' : '') + '</div>'
+    + (r.cc ? '<div>CC button: <b>' + esc(D.cc[r.cc] || r.cc) + '</b></div>' : '')
+    + (r.details ? '<div>What exactly: <b>' + esc(r.details.split(',').map((k) => (D.details[r.problem] || {})[k] || k).join(', ')) + '</b></div>' : '')
     + (r.note ? '<q>' + esc(r.note) + '</q>' : '')
     + '<div class="meta">' + [dateOf(r.created_at), checks, r.version && 'v' + r.version, r.browser, r.os, r.ui_lang && 'UI ' + r.ui_lang, r.translate_to && 'to ' + r.translate_to].filter(Boolean).map(esc).join(' · ') + '</div></div>';
 }

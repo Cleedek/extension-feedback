@@ -9,6 +9,7 @@ import { EXTENSIONS, EMAIL, clean } from './shared.js';
 import { STRINGS, SUBS, RTL, ALIASES } from './bye-strings.js';
 import { LANG } from './language-strings.js';
 import { keep } from './inbox.js';
+import { ASK_STRINGS } from './ask-strings.js';
 import { ASK, HAVE, OTHER, MAX_TYPED, langDone, pickedLanguage, englishName, saveLanguage } from './language.js';
 
 // What each reason says in the email (in English), and which reasons each extension shows, in order.
@@ -56,9 +57,11 @@ const FIELDS = {
 // Snap Translate's "doesn't work on a site" offers the last websites where a picture was translated the same
 // way, without "What happened?". hint = the line under the websites in SUBS, what = the word in the email.
 const SUBS_REASON = 'subtitlesSync';
+// Subtitle Overlay offers its websites under "It doesn't work on the site I need" as well: with only a typed field
+// there, 11 of 64 people named the site; with the recent ones to click under the subtitles reason, 10 of 11 did.
 const RECENT = {
-  'subtitle-overlay': { reason: SUBS_REASON, hint: 'recentHint', what: 'videos' },
-  'snap-translate': { reason: 'site', hint: 'recentHintPictures', what: 'pictures' },
+  'subtitle-overlay': { reasons: ['site', SUBS_REASON], hint: 'recentHint', what: 'videos' },
+  'snap-translate': { reasons: ['site'], hint: 'recentHintPictures', what: 'pictures' },
 };
 // Snap Translate's "I use something else" asks what, right under it. Google Lens is a name, the same everywhere;
 // the texts people see are in STRINGS[code].tools.
@@ -67,6 +70,38 @@ const TOOLS = { lens: 'Google Lens', aiChat: 'an AI chat app (ChatGPT, Gemini...
 // What Snap Translate adds after "#": #use=quick~37~1732700000 (translator, pictures translated, when it was
 // installed in seconds; empty for installs from before the extension kept that). The page turns it into days. The page sends it with the answer, so the email says
 // whether they ever got a picture translated. Never sent before Send, like the websites.
+// One short follow-up under a reason: a question and a few chips (several when multi). Most people write nothing,
+// but they do click, so this is where the details come from. typed: chips that open a small field for a few words.
+// The texts are in ask-strings.js (q = the question, o = the chips); the email gets the English ones.
+const OTHER_ASK = { q: 'fits', options: ['trying', 'unclear', 'mistake', 'rarely', 'somethingElse'] };
+const ASKS = {
+  'subtitle-overlay': {
+    site: { q: 'happened', options: ['noSubs', 'videoNone', 'notThere', 'slowSite'] },
+    subtitleTranslation: { q: 'wrong', multi: true, options: ['wrongLanguage', 'nonsense', 'caps', 'terms', 'names', 'missing'] },
+    bug: { q: 'exactly', multi: true, options: ['afterUpdate', 'popup', 'froze', 'errorMsg', 'somethingElse'] },
+    alternative: { q: 'whichOne', options: ['youtube', 'languageReactor', 'otherExt', 'somethingElse'], typed: ['otherExt', 'somethingElse'] },
+    other: OTHER_ASK,
+  },
+  'snap-translate': {
+    ocr: { q: 'kind', options: ['screenshot', 'photo', 'comic', 'meme', 'document'] },
+    translation: { q: 'wrong', multi: true, options: ['nonsense', 'wrongLanguage', 'names', 'tone', 'missing'] },
+    slowBug: { q: 'happened', multi: true, options: ['tooLong', 'stuck', 'errorMsg', 'afterUpdate', 'somethingElse'] },
+    other: OTHER_ASK,
+  },
+  'edge-trim': {
+    badCrop: { q: 'happened', options: ['cutTooMuch', 'leftSpace', 'cutShadow', 'hasBackground'] },
+    feature: { q: 'missing', multi: true, options: ['moreFormats', 'removeBg', 'padding', 'resize', 'somethingElse'], typed: ['somethingElse'] },
+    bug: { q: 'exactly', multi: true, options: ['afterUpdate', 'nothingHappened', 'errorMsg', 'somethingElse'] },
+    alternative: { q: 'whichOne', options: ['editor', 'website', 'otherExt', 'somethingElse'], typed: ['otherExt', 'somethingElse'] },
+    other: OTHER_ASK,
+  },
+};
+// A name, the same in every language (not in ask-strings.js).
+const BRANDS = { languageReactor: 'Language Reactor' };
+const optionText = (A, key) => BRANDS[key] || A.o[key];
+const MAX_ASK_TEXT = 200;
+// Reasons about one website: the email sits in a card saying I'll write once it works there (like the language one).
+const PROMISE = { 'subtitle-overlay': ['site', SUBS_REASON], 'snap-translate': ['site'], 'edge-trim': ['imageSite'] };
 const USE = { 'snap-translate': { quick: 'Quick', gemini: 'Gemini', claude: 'Claude', local: 'Local AI', other: 'other API' } };
 const SYMPTOMS = {
   notShown: "didn't show up at all",
@@ -78,12 +113,18 @@ const SYMPTOMS = {
 // chips under it and the "I'll write to you" card by the email. Which reason, chips and texts: ASK in language.js.
 const subsDone = (code) => SUBS[code] && ['where', 'other', 'recentHint', 'recentHintPictures', 'what'].every((k) => SUBS[code][k])
   && Object.keys(SYMPTOMS).every((k) => SUBS[code].symptoms?.[k]);
+const askDone = (code, ext) => {
+  const A = ASK_STRINGS[code];
+  if (!A) return !ASKS[ext] && !PROMISE[ext];
+  return ['many', 'typed', 'promiseTitle', 'promiseText'].every((k) => A[k])
+    && Object.values(ASKS[ext] || {}).every((a) => A.q?.[a.q] && a.options.every((o) => optionText(A, o)));
+};
 const toolsDone = (code) => STRINGS[code].tools && ['which', 'aiChat', 'other'].every((k) => STRINGS[code].tools[k]);
 // A language counts for an extension only when every one of its texts is translated (Edge Trim has fewer languages).
 const LANGUAGES = Object.fromEntries(Object.entries(LISTS).map(([ext, list]) => [ext,
   new Set(Object.keys(STRINGS).filter((code) => list.every((key) => key === ASK[ext]?.reason ? langDone(code)
     : STRINGS[code].reasons[key] && (!FIELDS[key] || FIELDS[key].every((f, i) => i === 2 || STRINGS[code][f])))
-    && (!RECENT[ext] || subsDone(code)) && (!TOOLS_REASON[ext] || toolsDone(code))))]));
+    && (!RECENT[ext] || subsDone(code)) && (!TOOLS_REASON[ext] || toolsDone(code)) && askDone(code, ext)))]));
 const MAX_MESSAGE = 2000;
 const MAX_SITE = 300;
 const VERSION = /^\d{1,5}(\.\d{1,5}){0,3}$/;
@@ -116,14 +157,22 @@ export function byePage(request) {
   const lang = pickLanguage(url, request, LANGUAGES[ext]);
   const t = STRINGS[lang];
   const recentSet = RECENT[ext];
-  const fieldReason = list.find((key) => FIELDS[key] && key !== recentSet?.reason) || '';
+  const fieldReason = list.find((key) => FIELDS[key] && !recentSet?.reasons.includes(key)) || '';
   const nonce = crypto.randomUUID().replace(/-/g, '');
   // What the script needs, kept out of the markup. "<" is escaped so the text can't close the script tag.
-  const subsReason = recentSet?.reason || '';
+  // The websites block is written once, under the first of its reasons; the page's script moves it under the one picked.
+  const subsReasons = (recentSet?.reasons || []).filter((key) => list.includes(key));
+  const subsReason = subsReasons[0] || '';
+  const asks = ASKS[ext] || {};
+  const A = ASK_STRINGS[lang] || ASK_STRINGS.en;
+  const promiseReasons = (PROMISE[ext] || []).filter((key) => list.includes(key));
   const ask = ASK[ext];
+  const L = LANG[lang] || LANG.en;
   const langReason = ask && list.includes(ask.reason) ? ask.reason : '';
   const toolsReason = TOOLS_REASON[ext] || '';
-  const data = JSON.stringify({ ext, version, lang, fieldReason, subsReason, langReason, toolsReason, preselect: !!ask?.preselect, have: HAVE[ext] || [], sending: t.sending, send: t.send, more: t.more, moreOther: t.moreOther, emailBad: t.emailBad })
+  const data = JSON.stringify({ ext, version, lang, fieldReason, subsReasons, symptomReason: SUBS_REASON, langReason, toolsReason,
+    asks: Object.fromEntries(Object.entries(asks).map(([k, a]) => [k, { multi: !!a.multi, typed: a.typed || [] }])), promiseReasons,
+    promiseSite: { title: A.promiseTitle, text: A.promiseText }, promiseLang: langReason ? { title: L[ask?.title || 'promiseTitle'], text: L.promiseText } : null, preselect: !!ask?.preselect, have: HAVE[ext] || [], sending: t.sending, send: t.send, more: t.more, moreOther: t.moreOther, emailBad: t.emailBad })
     .replace(/</g, '\\u003c');
 
   // "Doesn't work on a site" (or Edge Trim's picture-or-site reason) asks which one right under the choice.
@@ -151,16 +200,17 @@ export function byePage(request) {
               <label id="typedLabel" for="subsSite" class="label">${escape(t.site)}</label>
               <input id="subsSite" type="text" dir="auto" inputmode="url" autocomplete="off" spellcheck="false" maxlength="${MAX_SITE}" placeholder="${escape(t.sitePlaceholder)}">
             </div>
-${subsReason !== SUBS_REASON ? '' : `
-            <p id="whatLabel" class="label what">${escape(u.what)}</p>
-            <div class="chips" role="radiogroup" aria-labelledby="whatLabel">${Object.keys(SYMPTOMS).map((k) => `
-              <label class="chip"><input type="radio" name="symptom" value="${k}"><span>${escape(u.symptoms[k])}</span></label>`).join('')}
+${!subsReasons.includes(SUBS_REASON) ? '' : `
+            <div id="symptomBox" class="symptoms">
+              <p id="whatLabel" class="label what">${escape(u.what)}</p>
+              <div class="chips" role="radiogroup" aria-labelledby="whatLabel">${Object.keys(SYMPTOMS).map((k) => `
+                <label class="chip"><input type="radio" name="symptom" value="${k}"><span>${escape(u.symptoms[k])}</span></label>`).join('')}
+              </div>
             </div>`}
           </div>
         </div>`;
   // Which language, right under the reason: the chips (each in its own language and script), then
   // "Another language" with a field. The page's script preselects the browser's language when it's missing.
-  const L = LANG[lang] || LANG.en;
   const langField = !langReason ? '' : `
         <div id="langExtra" class="reason-extra" inert>
           <div class="reason-extra-inner">
@@ -174,13 +224,13 @@ ${subsReason !== SUBS_REASON ? '' : `
             </div>
           </div>
         </div>`;
-  // For that reason the email sits in a card that says what happens with it.
-  const promise = !langReason ? '' : `
+  // For those reasons the email sits in a card that says what happens with it (the page's script sets its texts).
+  const promise = !langReason && !promiseReasons.length ? '' : `
           <div id="promise" class="promise" hidden>
             <span class="promise-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 6-10 7L2 6"/></svg></span>
             <div class="promise-body">
-              <p class="promise-title">${escape(L[ask?.title || 'promiseTitle'])}</p>
-              <p class="promise-text">${escape(L.promiseText)}</p>
+              <p id="promiseTitle" class="promise-title"></p>
+              <p id="promiseText" class="promise-text"></p>
               <div class="field">
                 <label for="emailLang" class="label">${escape(t.email)}</label>
                 <input id="emailLang" type="email" dir="ltr" autocomplete="email" inputmode="email">
@@ -201,10 +251,26 @@ ${subsReason !== SUBS_REASON ? '' : `
             </div>
           </div>
         </div>`;
+  // The follow-up chips under a reason (ASKS), each block opened by the page's script when its reason is picked.
+  const askField = (key) => {
+    const a = asks[key];
+    if (!a) return '';
+    const type = a.multi ? 'checkbox' : 'radio';
+    return `
+        <div id="ask-${key}" class="reason-extra" inert>
+          <div class="reason-extra-inner">
+            <p id="askLabel-${key}" class="label what">${escape(A.q[a.q])}${a.multi ? ` <span class="faint">${escape(A.many)}</span>` : ''}</p>
+            <div class="chips" role="${a.multi ? 'group' : 'radiogroup'}" aria-labelledby="askLabel-${key}">${a.options.map((o) => `
+              <label class="chip"><input type="${type}" name="ask-${key}" value="${o}"><span${BRANDS[o] ? ' dir="ltr"' : ''}>${escape(optionText(A, o))}</span></label>`).join('')}
+            </div>${a.typed ? `
+            <input id="askText-${key}" type="text" dir="auto" autocomplete="off" maxlength="${MAX_ASK_TEXT}" placeholder="${escape(A.typed)}" aria-label="${escape(A.typed)}" hidden>` : ''}
+          </div>
+        </div>`;
+  };
   const label = (key) => key === langReason ? L[ask.label] : t.reasons[key];
   // "I didn't know how to use it" waits hidden; the page's script shows it first when no picture was translated.
   const reasons = list.map((key) => `
-        <label class="reason"${key === 'howTo' ? ' id="howTo" hidden' : ''}><input type="radio" name="reason" value="${key}"><span class="dot" aria-hidden="true"></span><span>${escape(label(key))}</span></label>${key === fieldReason ? siteField : ''}${key === subsReason ? subsField : ''}${key === langReason ? langField : ''}${key === toolsReason ? toolsField : ''}`).join('');
+        <label class="reason"${key === 'howTo' ? ' id="howTo" hidden' : ''}><input type="radio" name="reason" value="${key}"><span class="dot" aria-hidden="true"></span><span>${escape(label(key))}</span></label>${key === fieldReason ? siteField : ''}${key === subsReason ? subsField : ''}${key === langReason ? langField : ''}${key === toolsReason ? toolsField : ''}${askField(key)}`).join('');
 
   const html = `<!doctype html>
 <html lang="${lang}" dir="${RTL.has(lang) ? 'rtl' : 'ltr'}">
@@ -294,7 +360,7 @@ export async function byeAnswer(request, env) {
   const extension = EXTENSIONS[data?.ext];
   const reason = extension && LISTS[data.ext].includes(data?.reason) ? data.reason : '';
   const message = clean(data?.message, MAX_MESSAGE + 1);
-  const recentSet = extension && RECENT[data.ext]?.reason === reason ? RECENT[data.ext] : null;
+  const recentSet = extension && RECENT[data.ext]?.reasons.includes(reason) ? RECENT[data.ext] : null;
   const site = FIELDS[reason] || recentSet ? clean(data?.site, MAX_SITE).replace(/\s+/g, ' ') : '';
   // For the reason with recent websites: picked from them (and how long before, in minutes) or typed.
   const picked = !!recentSet && site && data?.siteFrom === 'recent';
@@ -303,6 +369,12 @@ export async function byeAnswer(request, env) {
   const langReason = extension && ASK[data.ext]?.reason === reason;
   const language = langReason ? pickedLanguage(data, data.ext) : null;
   const tool = extension && TOOLS_REASON[data.ext] === reason && TOOLS[data?.tool] ? data.tool : '';
+  // The follow-up chips: only keys this reason offers, one unless it takes several; the few words only with a chip that asks for them.
+  const askDef = extension ? ASKS[data.ext]?.[reason] : null;
+  let picks = askDef ? [...new Set(Array.isArray(data?.ask) ? data.ask : [])].filter((k) => typeof k === 'string' && askDef.options.includes(k)) : [];
+  if (askDef && !askDef.multi) picks = picks.slice(0, 1);
+  const askText = picks.some((k) => askDef.typed?.includes(k)) ? clean(data?.askText, MAX_ASK_TEXT).replace(/\s+/g, ' ') : '';
+  const promised = extension && PROMISE[data.ext]?.includes(reason);
   // How they used it (Snap Translate): translator, pictures, days since installing. Odd values are left out.
   const providers = extension ? USE[data.ext] : null;
   const usedWith = providers && providers[data?.usedWith] ? data.usedWith : '';
@@ -322,13 +394,14 @@ export async function byeAnswer(request, env) {
     ...(symptom ? [`What happened: ${SYMPTOMS[symptom]} (${SUBS.cs.symptoms[symptom]})`] : []),
     ...(langReason ? [`Language: ${language ? englishName(language.key, language.typed) : 'not picked'}`] : []),
     ...(tool ? [`Uses instead: ${TOOLS[tool]}`] : []),
+    ...(picks.length ? [`${ASK_STRINGS.en.q[askDef.q]} ${picks.map((k) => optionText(ASK_STRINGS.en, k)).join(', ')}${askText ? ` ("${askText}")` : ''}`] : []),
     ...(usedWith ? [`Used: ${providers[usedWith]} translator${pictures >= 0 ? `, ${pictures} ${pictures === 1 ? 'picture' : 'pictures'} translated` : ''}${days >= 0 ? `, installed ${days === 0 ? 'the same day' : `${days} ${days === 1 ? 'day' : 'days'} before`}` : ''}`] : []),
     '',
     message || '(no text)',
     '',
     '---',
     `${extension}${version ? ` ${version}` : ''}, removed`,
-    email ? `Reply to: ${email}` : 'No reply address given',
+    email ? `Reply to: ${email}${promised ? ' (asked to hear once it works on that website)' : ''}` : 'No reply address given',
     ...(lang ? [`lang: ${lang}`] : []),
   ].join('\n');
 
@@ -434,6 +507,9 @@ h1:focus { outline: none; }
 .site:has(input:focus-visible), .chip:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
 .reason-extra .sites input, .reason-extra .chips input { position: absolute; opacity: 0; pointer-events: none; width: auto; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.symptoms { display: flex; flex-direction: column; gap: 6px; }
+.symptoms[hidden] { display: none; }
+.faint { color: var(--faint); font-weight: 400; }
 .chip {
   font-size: 13px; color: var(--text); background: var(--bg); border: 1px solid var(--line-strong); border-radius: 999px;
   padding: 5px 11px; cursor: pointer; transition: background-color .15s var(--ease), border-color .15s var(--ease), color .15s var(--ease);
@@ -525,7 +601,7 @@ const when = (minutes) => {
   if (minutes < 1440) return rtf.format(-Math.round(minutes / 60), 'hour');
   return rtf.format(-Math.round(minutes / 1440), 'day');
 };
-if (PAGE.subsReason && recent.length) {
+if (PAGE.subsReasons.length && recent.length) {
   const list = $('recent');
   recent.forEach((s, i) => {
     const row = document.createElement('label');
@@ -596,9 +672,12 @@ form.addEventListener('change', (event) => {
     extra.inert = !onSite;
     if (onSite && pointer) $('site').focus({ preventScroll: true });
   }
-  const onSubs = event.target.value === PAGE.subsReason;
+  const onSubs = PAGE.subsReasons.includes(event.target.value);
   const subs = $('subsExtra');
   if (subs) {
+    // One websites block for every reason that asks where: it moves right under the one picked.
+    if (onSubs) event.target.closest('label').after(subs);
+    if ($('symptomBox')) $('symptomBox').hidden = event.target.value !== PAGE.symptomReason;
     subs.classList.toggle('open', onSubs);
     subs.inert = !onSubs;
     if (onSubs && pointer && !recent.length) $('subsSite').focus({ preventScroll: true });
@@ -608,8 +687,19 @@ form.addEventListener('change', (event) => {
   if (langBox) {
     langBox.classList.toggle('open', onLang);
     langBox.inert = !onLang;
-    $('promise').hidden = !onLang;
-    $('emailField').hidden = onLang;
+  }
+  // The email in a card that says what it's for: the language one, or "I'll write once it works there".
+  const promised = onLang || PAGE.promiseReasons.includes(event.target.value);
+  if ($('promise')) {
+    const texts = onLang ? PAGE.promiseLang : PAGE.promiseSite;
+    $('promise').hidden = !promised;
+    $('emailField').hidden = promised;
+    if (promised) { $('promiseTitle').textContent = texts.title; $('promiseText').textContent = texts.text; }
+  }
+  for (const key of Object.keys(PAGE.asks)) {
+    const box = $('ask-' + key), on = event.target.value === key;
+    box.classList.toggle('open', on);
+    box.inert = !on;
   }
   const onTools = event.target.value === PAGE.toolsReason;
   const tools = $('toolsExtra');
@@ -626,6 +716,24 @@ form.addEventListener('change', (event) => {
   }
 });
 
+// A chip that asks for a few words (another extension: which one?) opens the small field under the chips.
+for (const [key, a] of Object.entries(PAGE.asks)) {
+  const field = $('askText-' + key);
+  if (!field) continue;
+  $('ask-' + key).addEventListener('change', (event) => {
+    if (event.target === field) return;
+    const show = [...form.querySelectorAll('input[name="ask-' + key + '"]:checked')].some((i) => a.typed.includes(i.value));
+    field.hidden = !show;
+    if (show && pointer && a.typed.includes(event.target.value)) field.focus({ preventScroll: true });
+  });
+}
+function askAnswer() {
+  const key = form.elements.reason.value;
+  if (!PAGE.asks[key]) return {};
+  const field = $('askText-' + key);
+  return { ask: [...form.querySelectorAll('input[name="ask-' + key + '"]:checked')].map((i) => i.value), askText: field && !field.hidden ? field.value : '' };
+}
+
 email.addEventListener('input', () => {
   email.removeAttribute('aria-invalid');
   $('emailHint').classList.remove('bad');
@@ -635,6 +743,7 @@ $('emailLang')?.addEventListener('input', () => {
   $('emailLangHint').hidden = true;
 });
 const onLangReason = () => !!PAGE.langReason && form.elements.reason.value === PAGE.langReason;
+const inPromise = () => onLangReason() || PAGE.promiseReasons.includes(form.elements.reason.value);
 function langAnswer() {
   if (!onLangReason()) return {};
   return { language: form.elements.lang?.value || '', languageOther: $('langOther').value };
@@ -649,26 +758,28 @@ const pickedSite = () => document.querySelector('input[name=recentSite]:checked'
 function siteAnswer() {
   const reason = form.elements.reason.value;
   if (reason === PAGE.fieldReason) return $('site').value;
-  if (reason !== PAGE.subsReason) return '';
+  if (!PAGE.subsReasons.includes(reason)) return '';
   return pickedSite()?.value || $('subsSite').value;
 }
 function subsAnswer() {
-  if (form.elements.reason.value !== PAGE.subsReason) return {};
+  const reason = form.elements.reason.value;
+  if (!PAGE.subsReasons.includes(reason)) return {};
   const picked = pickedSite();
   return {
     siteFrom: picked ? 'recent' : 'typed',
     siteAge: picked ? Number(picked.dataset.minutes) : undefined,
-    symptom: form.elements.symptom?.value || '',
+    symptom: reason === PAGE.symptomReason ? form.elements.symptom?.value || '' : '',
   };
 }
 
 async function submit() {
   const onLang = onLangReason();
-  const input = onLang ? $('emailLang') : email;
+  const inCard = inPromise();
+  const input = inCard ? $('emailLang') : email;
   const address = input.value.trim();
   if (address && !EMAIL.test(address)) {
     input.setAttribute('aria-invalid', 'true');
-    if (onLang) $('emailLangHint').hidden = false;
+    if (inCard) $('emailLangHint').hidden = false;
     else {
       $('emailHint').textContent = PAGE.emailBad;
       $('emailHint').classList.add('bad');
@@ -684,7 +795,7 @@ async function submit() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         ext: PAGE.ext, version: PAGE.version, lang: PAGE.lang,
-        reason: form.elements.reason.value, site: siteAnswer(), message: message.value, email: address, ...subsAnswer(), ...langAnswer(),
+        reason: form.elements.reason.value, site: siteAnswer(), message: message.value, email: address, ...subsAnswer(), ...langAnswer(), ...askAnswer(),
         ...(PAGE.toolsReason && form.elements.reason.value === PAGE.toolsReason ? { tool: form.elements.tool?.value || '' } : {}), ...(use || {}),
       }),
     });

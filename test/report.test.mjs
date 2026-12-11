@@ -106,3 +106,20 @@ test('the dashboard needs the password and returns counts per site', async () =>
   });
   assert.deepEqual(await (await worker.fetch(ok, e)).json(), { error: 'fields' });
 });
+
+test('a report keeps the CC answer and the chips, and an email goes to the inbox only', async () => {
+  const e = env();
+  await saveReport(report({ cc: 'on', email: 'fan@example.com' }), e, NOW);
+  await saveReport(report({ site: 'viki.com', problem: 'timing', details: ['late', 'late', 'bogus'], cc: 'on' }), e, NOW);
+  await saveReport(report({ site: 'bilibili.com', email: 'not an email' }), e, NOW);
+  const rows = e.DB.raw.prepare('SELECT site, cc, details FROM reports ORDER BY id').all();
+  assert.deepEqual(rows.map((r) => [r.site, r.cc, r.details]), [['max.com', 'on', null], ['viki.com', null, 'late'], ['bilibili.com', null, null]]);
+  const inbox = e.DB.raw.prepare('SELECT body, reply_to FROM inbox ORDER BY id').all();
+  assert.match(inbox[0].body, /Player has a CC button: yes, and they are on/);
+  assert.match(inbox[0].body, /Wants to hear when it's fixed: fan@example\.com/);
+  assert.equal(inbox[0].reply_to, 'fan@example.com');
+  assert.equal(e.sent.length, 1); // emailed right away, so Filip can answer
+  assert.match(inbox[1].body, /What exactly: they come late\n/);
+  assert.equal(inbox[2].reply_to, null);
+  assert.equal(JSON.stringify(e.DB.raw.prepare('SELECT * FROM reports').all()).includes('fan@'), false);
+});
