@@ -115,6 +115,22 @@ test('released: one email per address, addresses deleted, version required', asy
   assert.equal(list[0].key, 'mr'); // waiting first
 });
 
+test('released: the inbox copy loses the address too, other messages keep theirs', async () => {
+  const e = env();
+  await answer(e, { language: 'other', languageOther: 'Mongolian', message: 'please add it', email: 'Reza@example.com' });
+  await answer(e, { language: 'mr', email: 'Reza@example.com' });
+  await answer(e, { reason: 'bug', message: 'it broke', email: 'Reza@example.com' });
+  await releaseLanguage(e, { ext: 'subtitle-overlay', key: 'other:mongolian', version: '1.4.0' });
+  const [done, otherLanguage, bug] = box(e);
+  assert.equal(done.reply_to, null);
+  assert.doesNotMatch(done.text, /Reza@example/);
+  assert.match(done.text, /please add it[\s\S]*Reply to: \(deleted\)/);
+  for (const kept of [otherLanguage, bug]) {
+    assert.equal(kept.reply_to, 'Reza@example.com');
+    assert.match(kept.text, /Reply to: Reza@example\.com/);
+  }
+});
+
 test('a failed send keeps the address for the next click', async () => {
   const e = env();
   await answer(e, { language: 'ur', email: 'reza@example.com' });
@@ -122,6 +138,7 @@ test('a failed send keeps the address for the next click', async () => {
   const r = await releaseLanguage(e, { ext: 'subtitle-overlay', key: 'ur', version: '1.0.21' });
   assert.deepEqual(r, { ok: true, sent: 0, failed: 1, left: 1, lastError: 'E_SENDER_NOT_VERIFIED' });
   assert.equal(rows(e)[0].email, 'reza@example.com');
+  assert.equal(box(e)[0].reply_to, 'reza@example.com');
 });
 
 test('the dashboard route needs the password and the header', async () => {

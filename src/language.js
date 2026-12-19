@@ -150,7 +150,15 @@ export async function releaseLanguage(env, body, now = Date.now()) {
       done.add(address);
     }
     // Sent now, or the same address asked twice and got it a moment ago: forget the address.
-    await env.DB.prepare(`UPDATE language_requests SET email = NULL, notified_at = ? WHERE id = ?`).bind(now, row.id).run();
+    // The same answer is in the inbox too (bye.js): the message stays, the address goes. Only this language's
+    // answer, so someone also waiting for another language, or for a reply to something else, keeps theirs.
+    await env.DB.batch([
+      env.DB.prepare(`UPDATE language_requests SET email = NULL, notified_at = ? WHERE id = ?`).bind(now, row.id),
+      env.DB.prepare(
+        `UPDATE inbox SET body = replace(body, reply_to, '(deleted)'), reply_to = NULL
+         WHERE ext = ? AND kind = 'uninstall' AND reply_to = ? AND instr(body, ?) > 0`,
+      ).bind(ext, row.email, `\nLanguage: ${englishName(key, row.typed)}\n`),
+    ]);
   }
   const left = await env.DB.prepare(
     `SELECT COUNT(*) AS n FROM language_requests WHERE ext = ? AND lang_key = ? AND email IS NOT NULL`,
