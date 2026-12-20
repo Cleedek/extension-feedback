@@ -8,6 +8,7 @@ import { byePage, byeAnswer } from './bye.js';
 import { saveReport } from './report.js';
 import { keep, digest } from './inbox.js';
 import { admin } from './admin.js';
+import { reviewPage, saveReview, publicReviews } from './review.js';
 
 const TYPES = { problem: 'problem', idea: 'idea', other: 'message' };
 const MAX_MESSAGE = 5000;
@@ -30,6 +31,23 @@ export default {
       if (request.method === 'GET' || request.method === 'HEAD') return byePage(request);
       if (request.method === 'POST') return byeAnswer(request, env);
       return new Response(null, { status: 405 });
+    }
+    // Reviews of the Mac apps (review.js): the form the app opens, and the approved ones for cleedek.com.
+    if (path === '/reviews' && request.method === 'GET') return publicReviews(request, env);
+    if (path === '/review') {
+      if (request.method === 'GET' || request.method === 'HEAD') return reviewPage(request, env);
+      if (request.method !== 'POST') return new Response(null, { status: 405 });
+      const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+      if (!(await env.LIMIT.limit({ key: ip })).success) return reply(429, { error: 'too_many' });
+      let data;
+      try { data = await request.json(); } catch { return reply(400, { error: 'json' }); }
+      try {
+        const res = await saveReview(data, env);
+        return reply(res.error ? 400 : 200, res);
+      } catch (error) {
+        console.error('review save failed', error?.message);
+        return reply(502, { error: 'send' });
+      }
     }
 
     // Only extension pages may call this. A script outside a browser can fake the origin,

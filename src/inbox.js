@@ -87,7 +87,8 @@ const KIND = { feedback: ['message', 'messages'], uninstall: ['uninstall answer'
 
 export function digestMail({ items, before, sites, langs, since, now }) {
   const count = (list, kind) => list.filter((i) => i.kind === kind).length;
-  const reply = items.filter((i) => i.reply_to);
+  // A review's email is for Filip's questions, not someone waiting for a reply (review.js).
+  const reply = items.filter((i) => i.reply_to && i.kind !== 'review');
   const L = [];
   const days = Math.max(1, Math.round((now - since) / DAY));
   L.push(`Feedback from ${day(since)} to ${day(now)} (${plural(days, 'day')})`, '');
@@ -145,6 +146,14 @@ export function digestMail({ items, before, sites, langs, since, now }) {
     L.push(...more(msgs.length), '');
   }
 
+  // Reviews of the Mac apps: nothing is public until approved on the dashboard.
+  const reviews = items.filter((i) => i.kind === 'review');
+  if (reviews.length) {
+    L.push(`NEW REVIEWS TO APPROVE (${reviews.length})`);
+    for (const i of reviews.slice(0, LIST)) L.push(`  • ${i.subject}, ${day(i.created_at)}: ${i.note ? `"${short(i.note)}"` : '(stars only)'}`);
+    L.push(...more(reviews.length), `  Approve or reject: ${DASHBOARD}#reviews`, '');
+  }
+
   // Problem reports: per site, busiest first, with what stands out.
   const reports = items.filter((i) => i.kind === 'report');
   if (reports.length) {
@@ -177,6 +186,7 @@ export function digestMail({ items, before, sites, langs, since, now }) {
   L.push('This summary comes every 3 days, only when something new arrived.');
 
   const head = [reply.length ? `${reply.length} to reply` : '', count(items, 'uninstall') ? `${count(items, 'uninstall')} removed` : '',
-    count(items, 'report') ? `${count(items, 'report')} reports` : '', count(items, 'feedback') ? plural(count(items, 'feedback'), 'message') : ''].filter(Boolean).join(', ');
+    count(items, 'report') ? `${count(items, 'report')} reports` : '', count(items, 'feedback') ? plural(count(items, 'feedback'), 'message') : '',
+    count(items, 'review') ? plural(count(items, 'review'), 'review') : ''].filter(Boolean).join(', ');
   return { subject: `Feedback summary ${day(since)} to ${day(now)}: ${head}`, text: L.join('\n') };
 }

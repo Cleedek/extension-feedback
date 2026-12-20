@@ -7,6 +7,7 @@ import { EXTENSIONS, clean } from './shared.js';
 import { PROBLEMS, CC, DETAILS, versionNum } from './report.js';
 import { languageData, releaseLanguage } from './language.js';
 import { digest, lastDigest, DIGEST_EVERY } from './inbox.js';
+import { reviewData, setReview } from './review.js';
 
 const WEEK = 7 * 24 * 3600 * 1000;
 const WEEKS = 12;
@@ -63,6 +64,15 @@ export async function admin(request, env) {
     if (!Number.isInteger(body?.id)) return json({ error: 'fields' }, 400);
     await env.DB.prepare('UPDATE inbox SET replied_at = ? WHERE id = ?').bind(body.replied ? Date.now() : null, body.id).run();
     return json({ ok: true });
+  }
+  // Reviews of the Mac apps (review.js): list them, approve or reject.
+  if (url.pathname === '/admin/api/reviews' && request.method === 'GET') return json(await reviewData(env));
+  if (url.pathname === '/admin/api/review' && request.method === 'POST') {
+    if (request.headers.get('X-Admin') !== '1') return json({ error: 'header' }, 403);
+    let body;
+    try { body = await request.json(); } catch { return json({ error: 'json' }, 400); }
+    const res = await setReview(env, body);
+    return json(res, res.error ? 400 : 200);
   }
   return new Response('Not found', { status: 404 });
 }
@@ -221,6 +231,15 @@ tbody tr:hover, tbody tr.sel { background: var(--panel-2); }
     <div><h1>Extension feedback</h1><p class="muted" id="sub">Loading…</p></div>
     <label>Extension <select id="ext"></select></label>
   </header>
+  <div class="card" id="reviews">
+    <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:center">
+      <h2>App reviews</h2>
+      <span class="muted" id="reviewInfo"></span>
+    </div>
+    <p class="muted" style="margin:0">From the review page the Mac apps open. Nothing shows on cleedek.com until you approve it. Publish every genuine one, good or bad; reject only spam and abuse.</p>
+    <div class="tabs" id="reviewTabs" role="group" aria-label="Show reviews"></div>
+    <div class="list" id="reviewList" style="max-height:none"></div>
+  </div>
   <div class="card" id="inbox">
     <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:center">
       <h2>Inbox</h2>
@@ -357,6 +376,38 @@ function renderInbox() {
     load();
   });
 }
+let reviewTab = 'pending', R = null;
+const RSTATUS = { pending: 'Waiting', approved: 'Published', rejected: 'Rejected' };
+async function loadReviews() {
+  R = await (await fetch(location.origin + '/admin/api/reviews', { cache: 'no-store' })).json();
+  renderReviews();
+}
+function renderReviews() {
+  const all = R.reviews || [];
+  const waiting = all.filter((r) => r.status === 'pending').length;
+  const pub = all.filter((r) => r.status === 'approved');
+  const avg = pub.length ? (pub.reduce((n, r) => n + r.stars, 0) / pub.length).toFixed(1) : '';
+  $('reviewInfo').textContent = waiting + ' waiting · ' + pub.length + ' published' + (avg ? ', average ' + avg + ' ★' : '');
+  $('reviewTabs').innerHTML = Object.entries(RSTATUS).map(([k, l]) => '<button data-r="' + k + '" aria-pressed="' + (reviewTab === k) + '">' + l + '<span>' + all.filter((r) => r.status === k).length + '</span></button>').join('');
+  for (const b of $('reviewTabs').querySelectorAll('button')) b.addEventListener('click', () => { reviewTab = b.dataset.r; renderReviews(); });
+  const list = all.filter((r) => r.status === reviewTab);
+  const acts = { pending: [['approved', 'Publish', 'primary'], ['rejected', 'Reject', '']], approved: [['pending', 'Unpublish', '']], rejected: [['pending', 'Back to waiting', '']] };
+  $('reviewList').innerHTML = list.length ? list.map((r) => '<div class="msg" data-id="' + r.id + '"><div class="top"><span class="chip kind">' + esc(R.apps[r.app] || r.app) + '</span>'
+    + '<b style="color:var(--warn);letter-spacing:1px">' + '★'.repeat(r.stars) + '<span style="opacity:.3">' + '★'.repeat(5 - r.stars) + '</span></b>'
+    + '<span>' + esc(r.name || '(no name)') + '</span><span class="muted">' + new Date(r.updated_at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
+    + (r.updated_at !== r.created_at ? ', edited' : '') + '</span></div>'
+    + (r.body ? '<q dir="auto">' + esc(r.body) + '</q>' : '<span class="muted">Stars only, nothing written.</span>')
+    + '<span class="muted" style="font-size:12.5px">Used ' + (r.days ?? '?') + ' days, ' + (r.uses ?? '?') + ' zooms, version ' + esc(r.version || '?') + (r.email ? ' · ' + esc(r.email) + ' (not shown)' : '') + '</span>'
+    + '<div class="acts">' + acts[r.status].map(([s, l, c]) => '<button class="' + c + '" data-set="' + s + '">' + l + '</button>').join('') + '</div></div>').join('')
+    : '<p class="muted">Nothing here.</p>';
+  for (const b of $('reviewList').querySelectorAll('button[data-set]')) b.addEventListener('click', async () => {
+    b.disabled = true;
+    await fetch(location.origin + '/admin/api/review', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Admin': '1' },
+      body: JSON.stringify({ id: +b.closest('.msg').dataset.id, status: b.dataset.set }) });
+    loadReviews();
+  });
+}
+loadReviews();
 $('moreMsgs').addEventListener('click', () => { shown += 30; renderInbox(); });
 $('digestNow').addEventListener('click', async () => {
   if (!confirm('Send the summary of everything new since the last one to your email now?')) return;
