@@ -1,6 +1,6 @@
 # Extension feedback
 
-The small server behind the "Problem or idea?" form, the problem reports and the "Sorry to see you go" page of three Chrome extensions: [Subtitle Overlay](https://github.com/Cleedek/subtitle-overlay), [Snap Translate](https://github.com/Cleedek/snap-translate) and [Edge Trim](https://github.com/Cleedek/edge-trim).
+The small server behind the "Problem or idea?" form, the problem reports and the goodbye page (shown after uninstalling) of three Chrome extensions: [Subtitle Overlay](https://github.com/Cleedek/subtitle-overlay), [Snap Translate](https://github.com/Cleedek/snap-translate) and [Edge Trim](https://github.com/Cleedek/edge-trim).
 
 A Cloudflare Worker at `feedback.cleedek.com`. Plain JavaScript, no build step, no dependencies.
 

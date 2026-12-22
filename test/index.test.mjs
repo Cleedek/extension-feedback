@@ -119,14 +119,14 @@ test('the goodbye page opens in the last chosen language', async () => {
   assert.equal(res.status, 200);
   const html = await res.text();
   assert.match(html, /<html lang="cs"/);
-  assert.match(html, /Mrzí mě, že odcházíš/);
+  assert.match(html, /Děkuju za vyzkoušení/);
   assert.match(html, /Edge Trim/);
   assert.match(res.headers.get('Content-Security-Policy'), /script-src 'nonce-/);
 });
 
 test('an unknown language falls back to English and odd input stays out of the page', async () => {
   const html = await (await worker.fetch(new Request(`${BYE}?ext=<x>&v=<script>&lang=zz`), env())).text();
-  assert.match(html, /Sorry to see you go/);
+  assert.match(html, /Thank you for giving it a try/);
   assert.doesNotMatch(html, /<script>[^<]*<\/script>.*<script>/s);
   assert.doesNotMatch(html, /"version":"<script>/);
 });
@@ -202,7 +202,7 @@ test('every language has every text, and codes from the browser find the right o
     assert.equal(shape(t), shape(STRINGS.en), code);
     const hasEdge = ['badCrop', 'imageSite', 'oneTime'].every((k) => t.reasons[k]) && t.siteImage && t.siteImagePlaceholder;
     assert.equal(Boolean(hasEdge), EDGE_LANGS.includes(code), `${code} Edge Trim texts`);
-    assert.ok(t.sentText.includes('{name}'), code);
+    assert.ok(t.lead.includes('{name}'), code);
   }
   assert.equal(Object.keys(STRINGS).length, 33);
   const lang = async (q, header) => (await (await worker.fetch(new Request(`${BYE}?${q}`, { headers: header ? { 'Accept-Language': header } : {} }), env())).text()).match(/<html lang="([^"]+)"/)[1];
@@ -329,4 +329,11 @@ test('the page shows the chips under their reasons and moves nothing for extensi
   assert.match(html, /type="radio" name="ask-alternative" value="languageReactor"><span dir="ltr">Language Reactor/);
   assert.match(html, /id="askText-alternative"/);
   assert.match(html, /"subsReasons":\["site","subtitlesSync"\]/);
+});
+
+test('only Subtitle Overlay promises updates almost every week, and only extensions with a changelog link to it', async () => {
+  const page = async (q) => (await worker.fetch(new Request(`${BYE}?${q}`), env())).text();
+  assert.match(await page('ext=subtitle-overlay&lang=cs'), /skoro každý týden\. <a href="https:\/\/cleedek\.com\/cs\/work\/subtitle-overlay\/"/);
+  assert.match(await page('ext=snap-translate&lang=en'), /come out regularly\. <a href="https:\/\/cleedek\.com\/work\/snap-translate\/"/);
+  assert.doesNotMatch(await page('ext=meet-stage&lang=en'), /See the changelog/);
 });

@@ -125,6 +125,10 @@ const LANGUAGES = Object.fromEntries(Object.entries(LISTS).map(([ext, list]) => 
   new Set(Object.keys(STRINGS).filter((code) => list.every((key) => key === ASK[ext]?.reason ? langDone(code)
     : STRINGS[code].reasons[key] && (!FIELDS[key] || FIELDS[key].every((f, i) => i === 2 || STRINGS[code][f])))
     && (!RECENT[ext] || subsDone(code)) && (!TOOLS_REASON[ext] || toolsDone(code)) && askDone(code, ext)))]));
+// The page with the changelog, linked from "What happens with your answer". Without one, no link.
+const CHANGELOG = new Set(['subtitle-overlay', 'snap-translate', 'edge-trim']);
+// Whose updates really come out almost every week; the others say "regularly".
+const WEEKLY = new Set(['subtitle-overlay']);
 const MAX_MESSAGE = 2000;
 const MAX_SITE = 300;
 const VERSION = /^\d{1,5}(\.\d{1,5}){0,3}$/;
@@ -267,6 +271,16 @@ ${!subsReasons.includes(SUBS_REASON) ? '' : `
           </div>
         </div>`;
   };
+  // Why a proper answer is worth it, shown once a reason is picked.
+  const next = `
+          <div class="next">
+            <p class="next-title">${escape(t.next.title)}</p>
+            <ol>
+              <li>${escape(t.next.me)}</li>
+              <li>${escape(t.next.helps)}</li>
+              <li>${escape(WEEKLY.has(ext) ? t.next.weekly : t.next.often)}${CHANGELOG.has(ext) ? ` <a href="https://cleedek.com/${lang === 'cs' ? 'cs/' : ''}work/${ext}/" target="_blank" rel="noopener">${escape(t.next.log)}</a>` : ''}</li>
+            </ol>
+          </div>`;
   const label = (key) => key === langReason ? L[ask.label] : t.reasons[key];
   // "I didn't know how to use it" waits hidden; the page's script shows it first when no picture was translated.
   const reasons = list.map((key) => `
@@ -288,14 +302,14 @@ ${!subsReasons.includes(SUBS_REASON) ? '' : `
     <header>
       <p class="eyebrow">${escape(name)}</p>
       <h1>${escape(t.title)}</h1>
-      <p class="muted">${escape(t.lead)}</p>
+      <p class="muted">${fill(t.lead, name)}</p>
+      <p id="question" class="question">${fill(t.question, name)}</p>
     </header>
     <form id="form" novalidate>
-      <fieldset class="reasons">
-        <legend class="sr-only">${fill(t.question, name)}</legend>${reasons}
+      <fieldset class="reasons" aria-labelledby="question">${reasons}
       </fieldset>
       <div id="details" class="details" inert>
-        <div class="details-inner">${promise}
+        <div class="details-inner">${next}${promise}
           <div class="field">
             <label id="moreLabel" for="message" class="label">${escape(t.more)}</label>
             <textarea id="message" dir="auto" rows="3" maxlength="${MAX_MESSAGE}"></textarea>
@@ -452,13 +466,13 @@ body {
 .card { max-width: 460px; margin: 0 auto; padding: 24px; border: 1px solid var(--line); border-radius: 16px; }
 header { margin-bottom: 18px; }
 header p { margin: 0; }
+header .question { margin-top: 12px; font-weight: 600; }
 .eyebrow { font-size: 12px; font-weight: 600; color: var(--link); margin-bottom: 6px !important; }
 h1 { font-size: 20px; font-weight: 650; letter-spacing: -.015em; line-height: 1.25; margin: 0 0 4px; text-wrap: balance; }
 h1:focus { outline: none; }
 .muted { color: var(--muted); }
 .hint { margin: 0; font-size: 12px; color: var(--faint); }
 .label { color: var(--text); font-weight: 500; }
-.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* One choice per row, in one panel divided by lines. */
@@ -530,6 +544,12 @@ button.link:hover { text-decoration: underline; }
 .promise-text { color: var(--muted); font-size: 13px; }
 .promise .field { padding-top: 10px; }
 .promise input[type=email] { background-color: var(--bg); }
+
+/* What happens with the answer. */
+.next { margin-top: 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); font-size: 13px; color: var(--muted); }
+.next-title { margin: 0 0 6px; color: var(--text); font-weight: 600; }
+.next ol { margin: 0; padding-inline-start: 18px; display: grid; gap: 4px; }
+.next a { color: var(--link); }
 
 /* The text and email fields open once a reason is picked. */
 .details { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows .3s var(--ease), opacity .2s var(--ease); }
