@@ -3,6 +3,7 @@ import { saveReport } from '../src/report.js';
 import { setSite } from '../src/admin.js';
 import { saveLanguage } from '../src/language.js';
 import { keep } from '../src/inbox.js';
+import { saveFound } from '../src/found.js';
 
 export async function seed(env, now = Date.now()) {
   const DAY = 864e5;
@@ -37,5 +38,10 @@ export async function seed(env, now = Date.now()) {
   await say(1.5, { kind: 'uninstall', ext: 'subtitle-overlay', tag: 'too complicated' });
   await say(2.1, { kind: 'uninstall', ext: 'subtitle-overlay', tag: 'their language was missing', note: 'Need Urdu please', replyTo: 'ali@example.com' });
   await say(5, { kind: 'feedback', ext: 'subtitle-overlay', tag: 'message', note: 'Thanks, it works great on Netflix!' });
+  // "Where did you find us?" from the welcome page.
+  const found = (daysAgo, source, detail = '') => saveFound({ ext: 'snap-translate', source, detail }, env, now - daysAgo * DAY);
+  await found(0.2, 'youtube', 'nějaký český kanál o rozšířeních');
+  await found(0.5, 'reddit', 'r/chrome_extensions');
+  for (let i = 0; i < 4; i++) await found(i, 'store');
   env.EMAIL = quiet;
 }

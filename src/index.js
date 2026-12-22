@@ -6,6 +6,7 @@
 import { EXTENSIONS, EMAIL, clean } from './shared.js';
 import { byePage, byeAnswer } from './bye.js';
 import { saveReport } from './report.js';
+import { saveFound } from './found.js';
 import { keep, digest } from './inbox.js';
 import { admin } from './admin.js';
 import { reviewPage, saveReview, publicReviews } from './review.js';
@@ -80,6 +81,17 @@ export default {
     if (path === '/report') {
       const res = await saveReport(data, env);
       return reply(res.error ? 400 : 200, res, origin);
+    }
+
+    // "Where did you find us?" from the welcome page (found.js).
+    if (path === '/found') {
+      try {
+        const res = await saveFound(data, env);
+        return reply(res.error ? 400 : 200, res, origin);
+      } catch (error) {
+        console.error('found save failed', error?.message);
+        return reply(502, { error: 'send' }, origin);
+      }
     }
 
     const extension = EXTENSIONS[data?.ext];

@@ -83,7 +83,8 @@ const day = (ms) => new Date(ms).toLocaleDateString('en-GB', { day: 'numeric', m
 const short = (s) => { const t = String(s || '').replace(/\s+/g, ' ').trim(); return t.length > QUOTE ? `${t.slice(0, QUOTE - 1)}…` : t; };
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const more = (n) => (n > LIST ? [`  …and ${n - LIST} more on the dashboard`] : []);
-const KIND = { feedback: ['message', 'messages'], uninstall: ['uninstall answer', 'uninstall answers'], report: ['problem report', 'problem reports'] };
+const KIND = { feedback: ['message', 'messages'], uninstall: ['uninstall answer', 'uninstall answers'], report: ['problem report', 'problem reports'],
+  found: ['"found us" answer', '"found us" answers'] };
 
 export function digestMail({ items, before, sites, langs, since, now }) {
   const count = (list, kind) => list.filter((i) => i.kind === kind).length;
@@ -154,6 +155,26 @@ export function digestMail({ items, before, sites, langs, since, now }) {
     L.push(...more(reviews.length), `  Approve or reject: ${DASHBOARD}#reviews`, '');
   }
 
+  // Where new people found the extension (found.js): counts, then what they wrote (channels, links).
+  const found = items.filter((i) => i.kind === 'found');
+  if (found.length) {
+    L.push(`WHERE PEOPLE FOUND YOU (${found.length})`);
+    for (const [ext, name] of Object.entries(EXTENSIONS)) {
+      const mine = found.filter((i) => i.ext === ext);
+      if (!mine.length) continue;
+      const by = {};
+      for (const i of mine) by[i.tag] = (by[i.tag] || 0) + 1;
+      L.push(`  ${name}: ${Object.entries(by).sort((a, b) => b[1] - a[1]).map(([s, n]) => `${s} ${n}`).join(', ')}`);
+    }
+    const notes = found.filter((i) => i.note);
+    if (notes.length) {
+      L.push('  What they wrote:');
+      for (const i of notes.slice(0, LIST)) L.push(`    • ${EXTENSIONS[i.ext]}, ${i.tag}: "${short(i.note)}"`);
+      L.push(...more(notes.length));
+    }
+    L.push('');
+  }
+
   // Problem reports: per site, busiest first, with what stands out.
   const reports = items.filter((i) => i.kind === 'report');
   if (reports.length) {
@@ -187,6 +208,7 @@ export function digestMail({ items, before, sites, langs, since, now }) {
 
   const head = [reply.length ? `${reply.length} to reply` : '', count(items, 'uninstall') ? `${count(items, 'uninstall')} removed` : '',
     count(items, 'report') ? `${count(items, 'report')} reports` : '', count(items, 'feedback') ? plural(count(items, 'feedback'), 'message') : '',
-    count(items, 'review') ? plural(count(items, 'review'), 'review') : ''].filter(Boolean).join(', ');
+    count(items, 'review') ? plural(count(items, 'review'), 'review') : '',
+    found.length ? `${found.length} found us` : ''].filter(Boolean).join(', ');
   return { subject: `Feedback summary ${day(since)} to ${day(now)}: ${head}`, text: L.join('\n') };
 }

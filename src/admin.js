@@ -3,6 +3,7 @@
 // (reports from older versions stop counting then).
 // Behind a password (env.ADMIN_PASSWORD), asked by the browser itself.
 
+import { foundData } from './found.js';
 import { EXTENSIONS, clean } from './shared.js';
 import { PROBLEMS, CC, DETAILS, versionNum } from './report.js';
 import { languageData, releaseLanguage } from './language.js';
@@ -103,12 +104,13 @@ export async function data(env, extParam, now = Date.now()) {
   ]);
   const languages = await languageData(env, ext);
   const { results: inbox } = await env.DB.prepare(
-    `SELECT id, created_at, kind, tag, site, note, subject, body, reply_to, replied_at FROM inbox WHERE ext = ? ORDER BY created_at DESC LIMIT 500`,
+    `SELECT id, created_at, kind, tag, site, note, subject, body, reply_to, replied_at FROM inbox WHERE ext = ? AND kind != 'found' ORDER BY created_at DESC LIMIT 500`,
   ).bind(ext).all();
+  const found = await foundData(env, ext);
   const digestAt = await lastDigest(env);
   return {
     ext, extensions: EXTENSIONS, problems: PROBLEMS, cc: CC, details: DETAILS, now, languages, weeks: WEEKS, start, week: WEEK,
-    inbox, digestAt, nextDigest: digestAt ? digestAt + DIGEST_EVERY : null,
+    inbox, found, digestAt, nextDigest: digestAt ? digestAt + DIGEST_EVERY : null,
     sites: sites.results, weekly: weekly.results, recent: recent.results, decided: decided.results,
     latestVersion: latest.results[0]?.version || '',
   };
@@ -249,6 +251,12 @@ tbody tr:hover, tbody tr.sel { background: var(--panel-2); }
     <div class="list" id="msgs" style="max-height:none"></div>
     <button id="moreMsgs" hidden>Show more</button>
   </div>
+  <div class="card" id="found" hidden>
+    <h2>Where people found it</h2>
+    <p class="muted" style="margin:0">From the last screen of the welcome page, the last 180 days. Answering is optional, so these are examples, not statistics. People type anything here: check a link before opening it.</p>
+    <div class="legend" id="foundCounts"></div>
+    <div class="list" id="foundNotes"></div>
+  </div>
   <h2 style="margin:8px 0 -8px">Problem reports</h2>
   <div class="tiles" id="tiles"></div>
   <div class="card">
@@ -324,6 +332,15 @@ function render() {
   renderRecent();
   renderLanguages();
   renderInbox();
+  renderFound();
+}
+
+function renderFound() {
+  const { counts, notes } = D.found;
+  $('found').hidden = !counts.length;
+  $('foundCounts').innerHTML = counts.map((c) => '<span>' + esc(c.tag) + ' <b>' + c.n + '</b></span>').join('');
+  $('foundNotes').innerHTML = notes.map((i) => '<div class="msg"><div class="top"><span class="chip kind">' + esc(i.tag) + '</span><span class="muted">'
+    + dateOf(i.created_at) + ', ' + ago(i.created_at) + '</span></div><q dir="auto">' + esc(i.note) + '</q></div>').join('');
 }
 
 const KINDS = { feedback: 'Message', uninstall: 'Uninstall', report: 'Problem report' };

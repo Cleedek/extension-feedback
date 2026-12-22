@@ -8,6 +8,7 @@ A Cloudflare Worker at `feedback.cleedek.com`. Plain JavaScript, no build step, 
 
 - **`/`** takes a message from the feedback form in an extension's popup.
 - **`/report`** takes a problem report: only a website's name, a few yes/no checks and the answers clicked in the form (whether the player has a CC button, what exactly went wrong), never the page or the video. An email comes along only when the person asks to hear back, and goes to the inbox, not to the report counts.
+- **`/found`** takes the answer to "Where did you find Snap Translate?" from the last screen of its welcome page: the choice and an optional note, nothing about the person or the browser.
 - **`/bye`** is the page Chrome opens after someone removes one of the extensions (`chrome.runtime.setUninstallURL`). It asks why, with reasons tailored to each extension and a short follow-up question with a few choices under most of them (`ASKS` in `src/bye.js`, texts in `src/ask-strings.js`), in 33 languages. The extension can add recent websites and a little about how it was used after `#` in the address. The browser never sends that part to a server: the page shows it, and nothing leaves the computer until the person presses Send.
 - **`/admin`** is a password-protected dashboard for reading everything.
 
