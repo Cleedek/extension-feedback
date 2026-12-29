@@ -68,3 +68,14 @@ test('the script on the dashboard page is valid', async () => {
   const script = /<script>([\s\S]*)<\/script>/.exec(await res.text())[1];
   assert.doesNotThrow(() => new Function(script));
 });
+
+test('someone waiting for an answer never falls out of the inbox, however many came after them', async () => {
+  const e = env(), id = await add(e);
+  await add(e, { ext: 'snap-translate' });
+  const put = e.DB.raw.prepare("INSERT INTO inbox (created_at, kind, ext, subject, body) VALUES (?, 'uninstall', 'subtitle-overlay', 's', 'b')");
+  for (let k = 0; k < 520; k++) put.run(Date.now() + 1000 + k);
+  const d = await data(e, 'subtitle-overlay');
+  assert.equal(d.inbox.length, 500);
+  assert.equal(d.inbox.at(-1).id, id);
+  assert.deepEqual(d.toReply, { 'subtitle-overlay': 1, 'snap-translate': 1 });
+});

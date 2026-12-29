@@ -111,12 +111,18 @@ export async function data(env, extParam, now = Date.now()) {
     env.DB.prepare(`SELECT version FROM reports WHERE ext = ? AND version_num IS NOT NULL ORDER BY version_num DESC LIMIT 1`).bind(ext),
   ]);
   const languages = await languageData(env, ext);
+  // People waiting for an answer come first, so the limit never cuts them off, however old they are.
   const { results: inbox } = await env.DB.prepare(
-    `SELECT id, created_at, kind, tag, site, note, subject, body, reply_to, replied_at FROM inbox WHERE ext = ? ORDER BY created_at DESC LIMIT 500`,
+    `SELECT id, created_at, kind, tag, site, note, subject, body, reply_to, replied_at FROM inbox WHERE ext = ?
+     ORDER BY (reply_to IS NOT NULL AND replied_at IS NULL) DESC, created_at DESC LIMIT 500`,
   ).bind(ext).all();
+  inbox.sort((a, b) => b.created_at - a.created_at);
+  const { results: waiting } = await env.DB.prepare(
+    `SELECT ext, COUNT(*) AS n FROM inbox WHERE reply_to IS NOT NULL AND replied_at IS NULL GROUP BY ext`,
+  ).all();
   const digestAt = await lastDigest(env);
   return {
-    ext, extensions: EXTENSIONS, problems: PROBLEMS, cc: CC, details: DETAILS, now, languages, weeks: WEEKS, start, week: WEEK,
+    ext, toReply: Object.fromEntries(waiting.map((w) => [w.ext, w.n])), extensions: EXTENSIONS, problems: PROBLEMS, cc: CC, details: DETAILS, now, languages, weeks: WEEKS, start, week: WEEK,
     inbox: inbox.map((i) => (i.reply_to ? { ...i, lang: langOf(i), waitsForLanguage: onlyForLanguage(i) } : i)), store: STORE[ext] || '', digestAt, nextDigest: digestAt ? digestAt + DIGEST_EVERY : null,
     sites: sites.results, weekly: weekly.results,
     recent: recent.results.map((r) => ({ ...r, translator: TRANSLATORS[r.translator] || '', errorText: errorText(r.error) })), decided: decided.results,
@@ -308,10 +314,11 @@ async function load() {
   const ext = $('ext').value || 'subtitle-overlay';
   const res = await fetch(location.origin + '/admin/api/data?ext=' + encodeURIComponent(ext), { cache: 'no-store' });
   D = await res.json();
-  if (!$('ext').options.length) {
-    $('ext').innerHTML = Object.entries(D.extensions).map(([k, v]) => '<option value="' + k + '">' + esc(v) + '</option>').join('');
-    $('ext').value = D.ext;
-  }
+  // How many people wait for an answer, next to each extension's name.
+  $('ext').innerHTML = Object.entries(D.extensions).map(([k, v]) => '<option value="' + k + '">' + esc(v) + (D.toReply[k] ? ' (' + D.toReply[k] + ' to reply)' : '') + '</option>').join('');
+  $('ext').value = D.ext;
+  // Opens on the people waiting for an answer, when there are any.
+  if (tabFor !== D.ext) { tabFor = D.ext; tab = D.toReply[D.ext] ? 'reply' : 'people'; shown = 30; writing = 0; }
   render();
 }
 $('ext').addEventListener('change', () => { selected = ''; load(); });
@@ -344,7 +351,7 @@ function render() {
 }
 
 const KINDS = { feedback: 'Message', uninstall: 'Uninstall', report: 'Problem report' };
-let tab = 'people', shown = 30, writing = 0;
+let tab = 'people', tabFor = '', shown = 30, writing = 0;
 const drafts = {}; // what Filip wrote so far, by message: the list is drawn again after every click
 // The prepared text. Czech for people who used it in Czech, English for everyone else; Filip edits it before sending.
 function draft(i, version) {
@@ -411,8 +418,8 @@ function renderInbox() {
   const items = D.inbox || [];
   const fresh = (i) => i.created_at > (D.digestAt || 0);
   const tabs = [
-    ['people', 'Messages and uninstalls', (i) => i.kind !== 'report'],
     ['reply', 'To reply', (i) => i.reply_to && !i.replied_at],
+    ['people', 'Messages and uninstalls', (i) => i.kind !== 'report'],
     ['feedback', 'Messages', (i) => i.kind === 'feedback'],
     ['uninstall', 'Uninstalls', (i) => i.kind === 'uninstall'],
     ['report', 'Problem reports', (i) => i.kind === 'report'],
@@ -432,7 +439,7 @@ function renderInbox() {
       + '<details><summary>Full details</summary><pre dir="auto">' + esc(i.body) + '</pre></details>'
       + (i.reply_to ? '<div class="acts">' + (i.replied_at || i.waitsForLanguage ? '' : '<button class="primary" data-write="' + i.id + '" aria-expanded="' + (writing === i.id) + '">Write reply</button>') + '<a href="' + mail + '">' + esc(i.reply_to) + '</a><button data-copy="' + esc(i.reply_to) + '">Copy email</button><button data-replied="' + (i.replied_at ? 0 : 1) + '">' + (i.replied_at ? 'Answered ✓ (undo)' : 'Mark answered') + '</button></div>'
         + (i.waitsForLanguage && !i.replied_at ? '<span class="muted">Waits for a language: the email goes out with "Released" under Missing languages.</span>' : '')
-        + (writing === i.id && !i.replied_at ? composeHtml(i) : '') : '')
+        + (writing === i.id && !i.replied_at ? composeHtml(i) : '') : '<span class="muted" style="font-size:12.5px">No email left, so there is nobody to reply to.</span>')
       + '</div>';
   }).join('') : '<p class="muted">Nothing here yet.</p>';
   $('moreMsgs').hidden = list.length <= shown;
