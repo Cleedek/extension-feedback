@@ -28,6 +28,25 @@ export const DETAILS = {
   other: { vanish: 'subtitles disappear', inTheWay: 'they get in the way', slow: 'it slows the video down',
     switches: 'the language switches', elsewhere: 'something else' },
 };
+// Which translator was chosen, and why the last translation or improvement on that page failed
+// (background.js in Subtitle Overlay, fail). "google-" before a code: Google's step failed, not the AI's.
+export const TRANSLATORS = { google: 'Google', gemini: 'Gemini', claude: 'Claude', openai: 'OpenAI', local: 'Local model' };
+export const ERRORS = {
+  'no-key': 'no API key', 'bad-key': 'API key not accepted', 'no-model': 'no model chosen', limit: 'too many requests or limit used up',
+  'no-credit': 'no credit left', region: 'not available in their country', offline: 'no connection', unreachable: "local model doesn't answer",
+  refused: 'local model refused the extension', timeout: 'no answer in time', 'no-lines': 'no translated lines came back', other: 'something else',
+};
+// A model's name as the extension sends it (it already swaps unknown names for 'other').
+const MODEL = /^[a-z0-9][a-z0-9.:_-]{0,59}$/i;
+
+// 'google-limit' -> 'Google: too many requests…', 'http-500' -> 'HTTP 500'. '' for anything else.
+export function errorText(code) {
+  const m = /^(google-)?(.+)$/.exec(typeof code === 'string' ? code : '');
+  if (!m) return '';
+  const text = Object.hasOwn(ERRORS, m[2]) ? ERRORS[m[2]] : /^http-[1-5]\d\d$/.test(m[2]) ? m[2].replace('http-', 'HTTP ') : '';
+  return text && (m[1] ? 'Google: ' : '') + text;
+}
+
 const SITE = /^(?=.{3,253}$)[a-z0-9-]+(\.[a-z0-9-]+)+$/;
 
 // 1.0.19 -> 1000019, so versions compare as numbers. Anything else -> null.
@@ -52,20 +71,24 @@ export async function saveReport(data, env, now = Date.now()) {
   // The extension checks the address before sending; one that still looks wrong is dropped, not the report.
   const typed = clean(data?.email, 254);
   const email = EMAIL.test(typed) ? typed : '';
+  // Only from newer versions; anything unexpected is left out, the report still counts.
+  const translator = typeof data?.translator === 'string' && Object.hasOwn(TRANSLATORS, data.translator) ? data.translator : null;
+  const model = translator && translator !== 'google' && MODEL.test(clean(data?.model, 100)) ? clean(data.model, 100) : null;
+  const failure = errorText(data?.error) ? data.error : null;
   const res = await env.DB.prepare(
-    `INSERT OR IGNORE INTO reports (created_at, ext, site, problem, video, site_subs, version, version_num, browser, os, ui_lang, translate_to, note, cc, details, dedupe)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT OR IGNORE INTO reports (created_at, ext, site, problem, video, site_subs, version, version_num, browser, os, ui_lang, translate_to, note, cc, details, translator, model, error, auto_captions, dedupe)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).bind(now, ext, site, problem, bit(data?.checks?.video), bit(data?.checks?.siteSubs), version, versionNum(version),
     clean(data?.browser, 60), clean(data?.os, 30), clean(data?.lang, 12), clean(data?.translateTo, 12),
-    clean(data?.note, 1000) || null, cc, details, dedupe).run();
+    clean(data?.note, 1000) || null, cc, details, translator, model, failure, bit(data?.autoCaptions), dedupe).run();
   const added = (res?.meta?.changes ?? 1) > 0;
-  if (added) await inboxReport(env, { ext, site, problem, version, data, cc, details, email }, now);
+  if (added) await inboxReport(env, { ext, site, problem, version, data, cc, details, email, translator, model, failure }, now);
   return { ok: true, duplicate: !added };
 }
 
 const yesNo = (v) => (v === true ? 'yes' : v === false ? 'no' : 'unknown');
 
-async function inboxReport(env, { ext, site, problem, version, data, cc, details, email }, now) {
+async function inboxReport(env, { ext, site, problem, version, data, cc, details, email, translator, model, failure }, now) {
   const marked = await env.DB.prepare('SELECT status FROM sites WHERE ext = ? AND site = ?').bind(ext, site).first();
   if (marked?.status === 'ignored') return;
   const note = clean(data?.note, 1000);
@@ -81,6 +104,9 @@ async function inboxReport(env, { ext, site, problem, version, data, cc, details
     `Subtitles from the site: ${yesNo(data?.checks?.siteSubs)}`,
     ...(cc ? [`Player has a CC button: ${CC[cc]}`] : []),
     ...(details ? [`What exactly: ${details.split(',').map((k) => DETAILS[problem][k]).join(', ')}`] : []),
+    ...(typeof data?.autoCaptions === 'boolean' ? [`Automatic captions: ${yesNo(data.autoCaptions)}`] : []),
+    ...(translator ? [`Translator: ${TRANSLATORS[translator]}${model ? ` (${model})` : ''}`] : []),
+    ...(failure ? [`Last error: ${errorText(failure)} (${failure})`] : []),
     ...tech,
     '',
     email ? `Wants to hear when it's fixed: ${email}` : 'Sent from the problem report inside the extension. There is no email address to reply to.',

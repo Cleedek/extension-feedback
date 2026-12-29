@@ -19,7 +19,8 @@ export async function seed(env, now = Date.now()) {
   await setSite(env, { ext: 'subtitle-overlay', site: 'skyshowtime.com', status: 'fixed', fixedVersion: '1.0.19' }, now - 12 * DAY);
   await add('skyshowtime.com', 3, { version: '1.0.19', note: 'Pořád to nejde.' });
   for (let i = 0; i < 3; i++) await add('ivysilani.cz', i, { checks: { video: false, siteSubs: false } });
-  await add('youtube.com', 4, { problem: 'bad_translation', checks: { video: true, siteSubs: true }, note: 'Překlad je moc doslovný.' });
+  await add('youtube.com', 4, { problem: 'bad_translation', checks: { video: true, siteSubs: true }, note: 'Překlad je moc doslovný.',
+    version: '1.4.4', translator: 'gemini', model: 'gemini-2.5-flash', error: 'limit', autoCaptions: true });
   // Missing languages from the page after removing the extension.
   const ask = (key, typed, daysAgo, email = '', pageLang = 'en') => saveLanguage(env, {
     ext: 'subtitle-overlay', picked: { key, typed }, pageLang, email, version: '1.0.19' }, now - daysAgo * DAY);

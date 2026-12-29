@@ -1,6 +1,6 @@
 // "My language was missing" on the page after removing an extension (bye.js), and what happens next.
 // Snap Translate asks the same about the language of the text in the picture ("It couldn't read text in
-// the language I need"): its free Quick translator reads only Vietnamese and English for now.
+// the language I need"): its free Quick translator can't read every alphabet yet.
 // Each answer is kept (which language, plus an email only if they left one) so the dashboard shows which
 // languages people miss most. When Filip marks one released, everyone who left an email for it gets one
 // short email in the language they saw the page in, and their address is deleted.
@@ -31,10 +31,11 @@ export const STORE = {
   'snap-translate': 'https://chromewebstore.google.com/detail/snap-translate/pdahepnkecgdmkflhciplolgmbaaedhi',
 };
 // Snap Translate's chips: languages people often meet in pictures that Quick can't read yet
-// (vendor/tesseract has only Vietnamese and English). The AI translators read them all already.
+// (not in SNAP_QUICK_READS, its lib/settings.js). The AI translators read them all already.
+// Japanese and Chinese left the list: Quick reads them since 1.3.1.
 export const READ_MISSING = [
-  ['ja', '日本語'], ['zh', '中文'], ['ko', '한국어'], ['ru', 'Русский'],
-  ['uk', 'Українська'], ['th', 'ไทย'], ['ar', 'العربية'], ['hi', 'हिन्दी'],
+  ['ko', '한국어'], ['ru', 'Русский'], ['uk', 'Українська'],
+  ['th', 'ไทย'], ['ar', 'العربية'], ['hi', 'हिन्दी'],
 ];
 // Per extension: the reason's key in the list (bye.js), its chips, whether the browser's own language is
 // preselected (yes for the interface language, no for the language in a picture, which is usually foreign),

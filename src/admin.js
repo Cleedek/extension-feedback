@@ -4,7 +4,7 @@
 // Behind a password (env.ADMIN_PASSWORD), asked by the browser itself.
 
 import { EXTENSIONS, clean } from './shared.js';
-import { PROBLEMS, CC, DETAILS, versionNum } from './report.js';
+import { PROBLEMS, CC, DETAILS, versionNum, TRANSLATORS, errorText } from './report.js';
 import { languageData, releaseLanguage } from './language.js';
 import { digest, lastDigest, DIGEST_EVERY } from './inbox.js';
 import { reviewData, setReview } from './review.js';
@@ -95,7 +95,7 @@ export async function data(env, extParam, now = Date.now()) {
        FROM reports WHERE ext = ?1 AND created_at >= ?2 GROUP BY site, problem, w`,
     ).bind(ext, start, WEEK),
     env.DB.prepare(
-      `SELECT created_at, site, problem, video, site_subs, version, browser, os, ui_lang, translate_to, note, cc, details
+      `SELECT created_at, site, problem, video, site_subs, version, browser, os, ui_lang, translate_to, note, cc, details, translator, model, error, auto_captions
        FROM reports WHERE ext = ? ORDER BY created_at DESC LIMIT 100`,
     ).bind(ext),
     env.DB.prepare(`SELECT site, status, fixed_version, fixed_at, note FROM sites WHERE ext = ?`).bind(ext),
@@ -109,7 +109,8 @@ export async function data(env, extParam, now = Date.now()) {
   return {
     ext, extensions: EXTENSIONS, problems: PROBLEMS, cc: CC, details: DETAILS, now, languages, weeks: WEEKS, start, week: WEEK,
     inbox, digestAt, nextDigest: digestAt ? digestAt + DIGEST_EVERY : null,
-    sites: sites.results, weekly: weekly.results, recent: recent.results, decided: decided.results,
+    sites: sites.results, weekly: weekly.results,
+    recent: recent.results.map((r) => ({ ...r, translator: TRANSLATORS[r.translator] || '', errorText: errorText(r.error) })), decided: decided.results,
     latestVersion: latest.results[0]?.version || '',
   };
 }
@@ -551,10 +552,12 @@ function ccTally(reps) {
 }
 
 function repHtml(r, showSite) {
-  const checks = [r.video === 1 ? 'video seen' : r.video === 0 ? 'no video' : '', r.site_subs === 1 ? 'site subtitles came' : r.site_subs === 0 ? 'no site subtitles' : ''].filter(Boolean).join(', ');
+  const checks = [r.video === 1 ? 'video seen' : r.video === 0 ? 'no video' : '', r.site_subs === 1 ? 'site subtitles came' : r.site_subs === 0 ? 'no site subtitles' : '', r.auto_captions === 1 ? 'automatic captions' : r.auto_captions === 0 ? 'not automatic captions' : ''].filter(Boolean).join(', ');
   return '<div class="rep"><div><b>' + esc(D.problems[r.problem] || r.problem) + '</b>' + (showSite ? ' on <b>' + esc(r.site) + '</b>' : '') + '</div>'
     + (r.cc ? '<div>CC button: <b>' + esc(D.cc[r.cc] || r.cc) + '</b></div>' : '')
     + (r.details ? '<div>What exactly: <b>' + esc(r.details.split(',').map((k) => (D.details[r.problem] || {})[k] || k).join(', ')) + '</b></div>' : '')
+    + (r.translator ? '<div>Translator: <b>' + esc(r.translator + (r.model ? ' (' + r.model + ')' : '')) + '</b></div>' : '')
+    + (r.errorText ? '<div>Last error: <b>' + esc(r.errorText) + '</b></div>' : '')
     + (r.note ? '<q>' + esc(r.note) + '</q>' : '')
     + '<div class="meta">' + [dateOf(r.created_at), checks, r.version && 'v' + r.version, r.browser, r.os, r.ui_lang && 'UI ' + r.ui_lang, r.translate_to && 'to ' + r.translate_to].filter(Boolean).map(esc).join(' · ') + '</div></div>';
 }

@@ -228,7 +228,7 @@ test('nothing is emailed right away when the database works', async () => {
 test('Snap Translate asks which language it could not read, without preselecting the browser language', async () => {
   const html = await (await worker.fetch(new Request(`${BYE}?ext=snap-translate&v=1.1.1&lang=cs`), env())).text();
   assert.match(html, /Nepřečetlo to text v jazyce, který potřebuju/);
-  assert.match(html, /value="ja"><span lang="ja" dir="auto">日本語/);
+  assert.match(html, /value="ko"><span lang="ko" dir="auto">한국어/);
   assert.doesNotMatch(html, /value="ur"/, 'Subtitle Overlay chips stay out');
   assert.match(html, /Napíšu ti, až ho to bude umět přečíst/);
   assert.match(html, /"preselect":false/);
@@ -248,15 +248,15 @@ test('Snap Translate answers carry the picked website, tool, language and how it
   const post = (body) => worker.fetch(byePost({ ext: 'snap-translate', version: '1.1.1', lang: 'cs', ...body }), e);
   await post({ reason: 'site', site: 'pinterest.com', siteFrom: 'recent', siteAge: 30, usedWith: 'quick', pictures: 12, days: 3 });
   await post({ reason: 'alternative', tool: 'lens', usedWith: 'gemini', pictures: 1, days: 0 });
-  await post({ reason: 'readLang', language: 'ja', email: 'k@example.com' });
-  await post({ reason: 'howTo', usedWith: 'nope', pictures: -4, tool: 'lens', language: 'ja' });
+  await post({ reason: 'readLang', language: 'ko', email: 'k@example.com' });
+  await post({ reason: 'howTo', usedWith: 'nope', pictures: -4, tool: 'lens', language: 'ko' });
   const [site, alt, read, how] = box(e);
   assert.match(site.text, /Website: pinterest\.com \(picked from recent pictures, 30 min before removal\)/);
   assert.match(site.text, /Used: Quick translator, 12 pictures translated, installed 3 days before/);
   assert.match(alt.text, /Uses instead: Google Lens/);
   assert.match(alt.text, /Used: Gemini translator, 1 picture translated, installed the same day/);
   assert.match(read.text, /Reason: couldn't read text in the language they need \(Nepřečetlo to text v jazyce, který potřebuju\)/);
-  assert.match(read.text, /Language: Japanese \(ja\)/);
+  assert.match(read.text, /Language: Korean \(ko\)/);
   assert.equal(e.DB.raw.prepare("SELECT lang_key, ext FROM language_requests").get().ext, 'snap-translate');
   assert.doesNotMatch(how.text, /Used:|Uses instead|Language:/);
 });
@@ -275,7 +275,7 @@ test('a message with a reply address is also emailed right away, so it can be an
 
 test('no early email for an address that only waits for a language release', async () => {
   const e = env();
-  await worker.fetch(byePost({ ext: 'snap-translate', version: '1.1.1', lang: 'cs', reason: 'readLang', language: 'ja', email: 'k@example.com' }), e);
+  await worker.fetch(byePost({ ext: 'snap-translate', version: '1.1.1', lang: 'cs', reason: 'readLang', language: 'ko', email: 'k@example.com' }), e);
   assert.equal(box(e).length, 1);
   assert.equal(e.sent.length, 0);
 });

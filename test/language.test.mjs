@@ -160,7 +160,10 @@ test('Snap Translate: its own chips are accepted, Subtitle Overlay ones are not,
   await answer(e, { ext: 'snap-translate', reason: 'readLang', language: 'ko' });
   await answer(e, { ext: 'snap-translate', reason: 'readLang', language: 'ur' });
   assert.deepEqual(rows(e).map((r) => r.lang_key), ['ko']);
-  assert.ok(READ_MISSING.every(([code]) => code !== 'vi' && code !== 'en'));
+  // SNAP_QUICK_READS in Snap Translate 1.3.1 (lib/settings.js): what Quick reads is never offered as missing.
+  const reads = ['vi', 'cs', 'en', 'sk', 'de', 'fr', 'es', 'it', 'pt', 'pl', 'hu', 'sl', 'lt', 'lv', 'et', 'ca',
+    'nl', 'sv', 'da', 'no', 'fi', 'tr', 'ro', 'hr', 'zh', 'ja', 'id', 'ms', 'tl'];
+  assert.deepEqual(READ_MISSING.filter(([code]) => reads.includes(code)), []);
   const mail = languageMail({ ext: 'snap-translate', key: 'ja', pageLang: 'cs', version: '1.2.0' });
   assert.match(mail.text, /jsem přidal čtení textu v jazyce: japonština\. Je ve verzi 1\.2\.0\./);
   assert.match(mail.text, /snap-translate\/pdahepnkecgdmkflhciplolgmbaaedhi/);

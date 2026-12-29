@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../src/index.js';
-import { saveReport, versionNum } from '../src/report.js';
+import { errorText, saveReport, versionNum } from '../src/report.js';
 import { data, setSite } from '../src/admin.js';
 import { localD1 } from './d1.mjs';
 
@@ -122,4 +122,31 @@ test('a report keeps the CC answer and the chips, and an email goes to the inbox
   assert.match(inbox[1].body, /What exactly: they come late\n/);
   assert.equal(inbox[2].reply_to, null);
   assert.equal(JSON.stringify(e.DB.raw.prepare('SELECT * FROM reports').all()).includes('fan@'), false);
+});
+
+test('a report says which translator was chosen, its last error and whether the captions were automatic', async () => {
+  const e = env();
+  await worker.fetch(post('/report', report({ translator: 'gemini', model: 'gemini-2.5-flash', error: 'limit', autoCaptions: true })), e);
+  await saveReport(report({ site: 'viki.com', translator: 'local', model: 'other', error: 'google-http-502', autoCaptions: false }), e, NOW);
+  const rows = e.DB.raw.prepare('SELECT translator, model, error, auto_captions FROM reports ORDER BY id').all().map((r) => Object.values(r));
+  assert.deepEqual(rows, [['gemini', 'gemini-2.5-flash', 'limit', 1], ['local', 'other', 'google-http-502', 0]]);
+  const [first, second] = e.DB.raw.prepare('SELECT body FROM inbox ORDER BY id').all();
+  assert.match(first.body, /Automatic captions: yes\nTranslator: Gemini \(gemini-2\.5-flash\)\nLast error: too many requests or limit used up \(limit\)\n/);
+  assert.match(second.body, /Automatic captions: no\nTranslator: Local model \(other\)\nLast error: Google: HTTP 502 \(google-http-502\)\n/);
+  const { recent } = await data(e, 'subtitle-overlay', NOW);
+  assert.deepEqual(recent.map((r) => [r.translator, r.errorText]).sort(), [['Gemini', 'too many requests or limit used up'], ['Local model', 'Google: HTTP 502']]);
+});
+
+test('reports from older versions still work, and unexpected values are left out, not stored', async () => {
+  const e = env();
+  assert.equal((await worker.fetch(post('/report', report()), e)).status, 200);
+  await saveReport(report({ site: 'viki.com', translator: 'toString', model: 'x', error: 'constructor', autoCaptions: 'yes' }), e, NOW);
+  await saveReport(report({ site: 'bilibili.com', translator: 'openai', model: 'http://10.0.0.1/my model', error: 'Error: key sk-123 refused', autoCaptions: null }), e, NOW);
+  await saveReport(report({ site: 'ted.com', translator: ['gemini'], model: {}, error: ['limit'] }), e, NOW);
+  const rows = e.DB.raw.prepare('SELECT translator, model, error, auto_captions FROM reports ORDER BY id').all().map((r) => Object.values(r));
+  assert.deepEqual(rows, [[null, null, null, null], [null, null, null, null], ['openai', null, null, null], [null, null, null, null]]);
+  const bodies = e.DB.raw.prepare('SELECT body FROM inbox ORDER BY id').all().map((r) => r.body);
+  assert.doesNotMatch(bodies[0], /Translator|Last error|Automatic captions/);
+  assert.doesNotMatch(bodies.join(), /sk-123|10\.0\.0\.1/);
+  assert.equal(errorText('http-999'), '');
 });
