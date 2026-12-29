@@ -5,9 +5,10 @@
 
 import { EXTENSIONS, clean } from './shared.js';
 import { PROBLEMS, CC, DETAILS, versionNum, TRANSLATORS, errorText } from './report.js';
-import { languageData, releaseLanguage } from './language.js';
+import { languageData, releaseLanguage, STORE } from './language.js';
 import { digest, lastDigest, DIGEST_EVERY } from './inbox.js';
 import { reviewData, setReview } from './review.js';
+import { sendReply, onlyForLanguage, langOf } from './reply.js';
 
 const WEEK = 7 * 24 * 3600 * 1000;
 const WEEKS = 12;
@@ -65,6 +66,14 @@ export async function admin(request, env) {
     await env.DB.prepare('UPDATE inbox SET replied_at = ? WHERE id = ?').bind(body.replied ? Date.now() : null, body.id).run();
     return json({ ok: true });
   }
+  // Inbox: send the answer written on the dashboard (reply.js).
+  if (url.pathname === '/admin/api/reply' && request.method === 'POST') {
+    if (request.headers.get('X-Admin') !== '1') return json({ error: 'header' }, 403);
+    let body;
+    try { body = await request.json(); } catch { return json({ error: 'json' }, 400); }
+    const res = await sendReply(env, body);
+    return json(res, res.error ? 400 : 200);
+  }
   // Reviews of the Mac apps (review.js): list them, approve or reject.
   if (url.pathname === '/admin/api/reviews' && request.method === 'GET') return json(await reviewData(env));
   if (url.pathname === '/admin/api/review' && request.method === 'POST') {
@@ -108,7 +117,7 @@ export async function data(env, extParam, now = Date.now()) {
   const digestAt = await lastDigest(env);
   return {
     ext, extensions: EXTENSIONS, problems: PROBLEMS, cc: CC, details: DETAILS, now, languages, weeks: WEEKS, start, week: WEEK,
-    inbox, digestAt, nextDigest: digestAt ? digestAt + DIGEST_EVERY : null,
+    inbox: inbox.map((i) => (i.reply_to ? { ...i, lang: langOf(i), waitsForLanguage: onlyForLanguage(i) } : i)), store: STORE[ext] || '', digestAt, nextDigest: digestAt ? digestAt + DIGEST_EVERY : null,
     sites: sites.results, weekly: weekly.results,
     recent: recent.results.map((r) => ({ ...r, translator: TRANSLATORS[r.translator] || '', errorText: errorText(r.error) })), decided: decided.results,
     latestVersion: latest.results[0]?.version || '',
@@ -222,6 +231,12 @@ tbody tr:hover, tbody tr.sel { background: var(--panel-2); }
 .msg .acts { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .msg a.btn { background: var(--accent); color: #fff; border-radius: 8px; padding: 5px 11px; text-decoration: none; font-size: 13px; }
 .msg .acts button { font-size: 13px; padding: 5px 11px; }
+.msg .compose { display: grid; gap: 8px; background: var(--panel); border-radius: 10px; padding: 12px; }
+.msg .compose label { display: grid; gap: 4px; font-size: 12.5px; color: var(--muted); }
+.msg .compose input, .msg .compose textarea { background: var(--bg); color: var(--text); font-size: 14px; width: 100%; }
+.msg .compose input[name=version] { width: 110px; }
+.msg .compose textarea { min-height: 230px; resize: vertical; line-height: 1.5; }
+.msg .compose textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .chip.kind { background: var(--panel); color: var(--text); }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
 </style>
@@ -247,6 +262,7 @@ tbody tr:hover, tbody tr.sel { background: var(--panel-2); }
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span class="muted" id="digestInfo"></span><button id="digestNow">Send summary now</button></div>
     </div>
     <div class="tabs" id="tabs" role="group" aria-label="Show"></div>
+    <p class="muted" id="msgsState" style="margin:0" role="status"></p>
     <div class="list" id="msgs" style="max-height:none"></div>
     <button id="moreMsgs" hidden>Show more</button>
   </div>
@@ -328,7 +344,69 @@ function render() {
 }
 
 const KINDS = { feedback: 'Message', uninstall: 'Uninstall', report: 'Problem report' };
-let tab = 'people', shown = 30;
+let tab = 'people', shown = 30, writing = 0;
+const drafts = {}; // what Filip wrote so far, by message: the list is drawn again after every click
+// The prepared text. Czech for people who used it in Czech, English for everyone else; Filip edits it before sending.
+function draft(i, version) {
+  const cs = /^cs/.test(i.lang || ''), name = D.extensions[D.ext], gone = i.kind === 'uninstall';
+  const v = version || '…';
+  const about = i.site || '';
+  const link = gone && D.store ? (cs ? 'Znovu si ho můžeš přidat tady: ' : 'You can add it again here: ') + D.store
+    : cs ? 'Chrome rozšíření aktualizuje sám.' : 'Chrome updates the extension by itself.';
+  return cs ? {
+    subject: name + ': opraveno ve verzi ' + v,
+    text: ['Ahoj,', '', 'díky za zprávu' + (about ? ' o ' + about : '') + '. Je to opravené v ' + name + ' ' + v + '.', '', link, '', 'Kdyby to pořád nefungovalo, stačí odpovědět na tenhle e-mail.', '', 'Filip'].join('\\n'),
+  } : {
+    subject: name + ': fixed in version ' + v,
+    text: ['Hi,', '', 'thanks for letting me know' + (about ? ' about ' + about : '') + '. It is fixed in ' + name + ' ' + v + '.', '', link, '', 'If it still does not work, just reply to this email.', '', 'Filip'].join('\\n'),
+  };
+}
+function composeHtml(i) {
+  const d = drafts[i.id] || { version: D.latestVersion, ...draft(i, D.latestVersion) };
+  const other = i.lang && !/^(en|cs)/.test(i.lang);
+  return '<form class="compose"><label>Fixed in version<input name="version" value="' + esc(d.version) + '"></label>'
+    + '<label>Subject<input name="subject" maxlength="200" required value="' + esc(d.subject) + '"></label>'
+    + '<label>Message<textarea name="text" maxlength="5000" required dir="auto">' + esc(d.text) + '</textarea></label>'
+    + (other ? '<span class="muted">This person used the language "' + esc(i.lang) + '". The prepared text is English.</span>' : '')
+    + '<div class="acts"><button class="primary">Send to ' + esc(i.reply_to) + '</button><button type="button" data-cancel>Cancel</button><span class="muted" data-state role="status"></span></div></form>';
+}
+function bindCompose(items) {
+  for (const b of $('msgs').querySelectorAll('button[data-write]')) b.addEventListener('click', () => {
+    const id = +b.dataset.write;
+    writing = writing === id ? 0 : id;
+    renderInbox();
+    if (writing) $('msgs').querySelector('.compose textarea').focus();
+  });
+  const f = $('msgs').querySelector('.compose');
+  if (!f) return;
+  const i = items.find((x) => x.id === writing);
+  // A new version number replaces the old one in the subject and the message, edited or not.
+  let last = f.version.value.trim() || '…';
+  f.version.addEventListener('change', () => {
+    const next = f.version.value.trim() || '…';
+    for (const k of ['subject', 'text']) f[k].value = f[k].value.replaceAll(last, next);
+    last = next;
+    f.version.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  f.addEventListener('input', () => { drafts[i.id] = { version: f.version.value, subject: f.subject.value, text: f.text.value }; });
+  f.querySelector('[data-cancel]').addEventListener('click', () => { delete drafts[i.id]; writing = 0; renderInbox(); });
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const state = f.querySelector('[data-state]'), send = f.querySelector('button.primary');
+    if (!confirm('Send this to ' + i.reply_to + '? Check that the version is already in the store. It goes out right away and cannot be undone.')) return;
+    send.disabled = true; state.textContent = 'Sending…';
+    let r;
+    try {
+      r = await (await fetch(location.origin + '/admin/api/reply', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Admin': '1' },
+        body: JSON.stringify({ id: i.id, subject: f.subject.value, text: f.text.value }) })).json();
+    } catch { r = { error: 'network' }; }
+    if (r.ok) { delete drafts[i.id]; writing = 0; $('msgsState').textContent = 'Sent and marked answered.'; load(); return; }
+    // No answer from the server: it may have gone out, so reload before trying again.
+    send.disabled = r.error === 'network' || r.error === 'answered';
+    state.textContent = { answered: 'Already answered, nothing was sent.', network: 'No answer from the server. Reload the page to see whether it was sent.',
+      send: 'Not sent (' + (r.lastError || 'unknown error') + '). The text is still here, try again.' }[r.error] || 'Not sent. Check the subject and the message.';
+  });
+}
 function renderInbox() {
   const items = D.inbox || [];
   const fresh = (i) => i.created_at > (D.digestAt || 0);
@@ -352,10 +430,13 @@ function renderInbox() {
       + '<span class="muted">' + dateOf(i.created_at) + ', ' + ago(i.created_at) + '</span></div>'
       + (i.note ? '<q dir="auto">' + esc(i.note) + '</q>' : '<span class="muted">Nothing written.</span>')
       + '<details><summary>Full details</summary><pre dir="auto">' + esc(i.body) + '</pre></details>'
-      + (i.reply_to ? '<div class="acts"><a class="btn" href="' + mail + '">Reply to ' + esc(i.reply_to) + '</a><button data-copy="' + esc(i.reply_to) + '">Copy email</button><button data-replied="' + (i.replied_at ? 0 : 1) + '">' + (i.replied_at ? 'Answered ✓ (undo)' : 'Mark answered') + '</button></div>' : '')
+      + (i.reply_to ? '<div class="acts">' + (i.replied_at || i.waitsForLanguage ? '' : '<button class="primary" data-write="' + i.id + '" aria-expanded="' + (writing === i.id) + '">Write reply</button>') + '<a href="' + mail + '">' + esc(i.reply_to) + '</a><button data-copy="' + esc(i.reply_to) + '">Copy email</button><button data-replied="' + (i.replied_at ? 0 : 1) + '">' + (i.replied_at ? 'Answered ✓ (undo)' : 'Mark answered') + '</button></div>'
+        + (i.waitsForLanguage && !i.replied_at ? '<span class="muted">Waits for a language: the email goes out with "Released" under Missing languages.</span>' : '')
+        + (writing === i.id && !i.replied_at ? composeHtml(i) : '') : '')
       + '</div>';
   }).join('') : '<p class="muted">Nothing here yet.</p>';
   $('moreMsgs').hidden = list.length <= shown;
+  bindCompose(items);
   // Copies just the address, as plain text, for pasting into any mail app.
   for (const b of $('msgs').querySelectorAll('button[data-copy]')) b.addEventListener('click', async () => {
     let ok = false;

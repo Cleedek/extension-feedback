@@ -37,6 +37,8 @@ export async function seed(env, now = Date.now()) {
   await say(1.2, { kind: 'uninstall', ext: 'subtitle-overlay', tag: "subtitles didn't show on a website", site: 'max.com', note: 'Nefungovalo to na HBO.' });
   await say(1.5, { kind: 'uninstall', ext: 'subtitle-overlay', tag: 'too complicated' });
   await say(2.1, { kind: 'uninstall', ext: 'subtitle-overlay', tag: 'their language was missing', note: 'Need Urdu please', replyTo: 'ali@example.com' });
+  await say(2.4, { kind: 'uninstall', ext: 'subtitle-overlay', tag: "subtitles didn't show or were out of sync", site: 'example-video.com', replyTo: 'mei@example.com',
+    body: '(no text)\n\n---\nSubtitle Overlay 1.4.0, removed\nReply to: mei@example.com\nlang: zh-CN' });
   await say(5, { kind: 'feedback', ext: 'subtitle-overlay', tag: 'message', note: 'Thanks, it works great on Netflix!' });
   env.EMAIL = quiet;
 }

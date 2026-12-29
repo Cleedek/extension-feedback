@@ -13,6 +13,8 @@ A Cloudflare Worker at `feedback.cleedek.com`. Plain JavaScript, no build step, 
 
 Everything goes to one inbox. Filip gets a summary email every 3 days, only when something new arrived. Inbox items are deleted after 180 days. An email address is kept only when someone leaves one, and for "My language was missing" it is deleted after the one promised email is sent.
 
+Someone who left an address can be answered from the dashboard: Inbox, "To reply", **Write reply**. The text is prepared (Czech or English) with the version it was fixed in; edit it and press Send. It goes from `FROM` to that person only, is kept under Full details and marks the message answered. Answers come back to `FROM`, which Email Routing forwards.
+
 ## Run it locally
 
 ```bash
